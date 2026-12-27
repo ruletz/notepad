@@ -684,6 +684,9 @@ static u32 pt_byte_at(Tab* t, u32 pos);
 static int wcs_eq_i(const wchar_t* a, const wchar_t* b);
 
 static void ensure_tab_visible(void);
+static void scroll_to_caret(Tab* t);
+static int S(int dip);
+static int S10(int tenths);
 static void set_title_basename(Tab* t) {
     if (!t->path[0]) { wcopy(t->title, L"Sem título", TITLE_CAP); return; }
     const wchar_t* base = t->path;
@@ -911,6 +914,10 @@ static int g_statusTop = 0;
 static int g_ox = 0, g_contentW = 0, g_contentH = 0, g_margin = 0;
 static int g_tabOffPx = 0;
 static HFONT g_editorFont = 0;
+static int g_zoom = 100;
+static int g_menuOpen = 0;
+static int g_menuHover = -1;
+static int g_dragging = 0;
 
 static u32 blend_pixel(u32 fg, u32 bg, u32 a) {
     if (a == 255) return fg;
@@ -991,6 +998,73 @@ static void gfx_init(void) {
     DeleteDC(gfx.atlasDC);
     gfx.atlasDC = 0;
     gfx.memDC = CreateCompatibleDC(0);
+}
+
+static void rebuild_editor_font(void) {
+    int fh = -MulDiv(11 * g_zoom, g_dpi, 7200);
+    if (fh > -4) fh = -4;
+    HFONT nf = CreateFontW(fh, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, FIXED_PITCH | FF_MODERN, L"Consolas");
+    if (!nf) return;
+    HGDIOBJ old = SelectObject(gfx.scratchDC, nf);
+    TEXTMETRICW tm;
+    GetTextMetricsW(gfx.scratchDC, &tm);
+    SIZE sz;
+    GetTextExtentPoint32W(gfx.scratchDC, L"M", 1, &sz);
+    int cw = sz.cx; if (cw < 1) cw = 1;
+    int lead = MulDiv(3 * g_zoom, g_dpi, 9600);
+    int ch = tm.tmHeight + lead;
+    if (ch < tm.tmHeight) ch = tm.tmHeight;
+    int glyphTop = (ch - tm.tmHeight) / 2;
+    SelectObject(gfx.scratchDC, old);
+
+    int aw = cw * 95, ah = ch;
+    BITMAPINFO bi;
+    memset(&bi, 0, sizeof(bi));
+    bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bi.bmiHeader.biWidth = aw; bi.bmiHeader.biHeight = -ah;
+    bi.bmiHeader.biPlanes = 1; bi.bmiHeader.biBitCount = 32; bi.bmiHeader.biCompression = BI_RGB;
+    HDC adc = CreateCompatibleDC(0);
+    void* abits = 0;
+    HBITMAP abmp = CreateDIBSection(adc, &bi, DIB_RGB_COLORS, &abits, 0, 0);
+    HGDIOBJ aold = SelectObject(adc, abmp);
+    HGDIOBJ afont = SelectObject(adc, nf);
+    SetBkMode(adc, TRANSPARENT);
+    SetTextColor(adc, RGB(255, 255, 255));
+    memset(abits, 0, (size_t)aw * ah * 4);
+    for (int i = 0; i < 95; i++) {
+        wchar_t chw = (wchar_t)(32 + i);
+        TextOutW(adc, i * cw, glyphTop, &chw, 1);
+    }
+    GdiFlush();
+    u8* na = (u8*)xalloc((size_t)95 * cw * ch);
+    u32* ap = (u32*)abits;
+    for (int i = 0; i < 95; i++) {
+        for (int y = 0; y < ch; y++) {
+            for (int x = 0; x < cw; x++) {
+                u32 v = ap[y * aw + i * cw + x];
+                u32 r = v & 0xFF, g = (v >> 8) & 0xFF, b = (v >> 16) & 0xFF;
+                na[((size_t)i * cw + x) * ch + y] = (u8)((r * 77 + g * 150 + b * 29) >> 8);
+            }
+        }
+    }
+    SelectObject(adc, afont); SelectObject(adc, aold);
+    DeleteObject(abmp); DeleteDC(adc);
+    if (gfx.alpha) xfree(gfx.alpha);
+    HFONT oldf = gfx.font;
+    gfx.alpha = na; gfx.font = nf; g_editorFont = nf;
+    gfx.cw = cw; gfx.ch = ch; gfx.lineH = ch; gfx.glyphTop = glyphTop;
+    g_cw = cw; g_lineH = ch;
+    if (oldf) DeleteObject(oldf);
+}
+
+static void set_zoom(int z) {
+    if (z < 50) z = 50;
+    if (z > 300) z = 300;
+    if (z == g_zoom) return;
+    g_zoom = z;
+    rebuild_editor_font();
+    if (g_tabCount > 0) scroll_to_caret(&g_tabs[g_active]);
+    redraw();
 }
 
 static void gfx_resize(int w, int h) {
@@ -1457,6 +1531,93 @@ static void save_session(void) {
     xfree(data);
 }
 
+/* ---------------- menus ---------------- */
+enum { M_NONE = 0, M_FILE, M_EDIT, M_VIEW, M_H1, M_LIST, M_MORE };
+enum {
+    A_NONE = 0, A_NEW, A_OPEN, A_SAVE, A_SAVEAS, A_CLOSE, A_EXIT,
+    A_UNDO, A_REDO, A_CUT, A_COPY, A_PASTE, A_SELALL,
+    A_ZOOM_IN, A_ZOOM_OUT, A_ZOOM_RESET,
+    A_H1, A_H2, A_H3, A_H0, A_BULLET, A_NUM
+};
+typedef struct MenuItemDef {
+    const wchar_t* label;
+    const wchar_t* key;
+    int act;
+} MenuItemDef;
+
+static const MenuItemDef menuFileItems[] = {
+    { L"Novo separador", L"Ctrl+N", A_NEW },
+    { L"Abrir...", L"Ctrl+O", A_OPEN },
+    { L"Guardar", L"Ctrl+S", A_SAVE },
+    { L"Guardar como...", L"Ctrl+Shift+S", A_SAVEAS },
+    { L"Fechar separador", L"Ctrl+W", A_CLOSE },
+    { L"Sair", L"Alt+F4", A_EXIT },
+};
+static const MenuItemDef menuEditItems[] = {
+    { L"Anular", L"Ctrl+Z", A_UNDO },
+    { L"Repetir", L"Ctrl+Y", A_REDO },
+    { L"Cortar", L"Ctrl+X", A_CUT },
+    { L"Copiar", L"Ctrl+C", A_COPY },
+    { L"Colar", L"Ctrl+V", A_PASTE },
+    { L"Selecionar tudo", L"Ctrl+A", A_SELALL },
+};
+static const MenuItemDef menuViewItems[] = {
+    { L"Aumentar zoom", L"Ctrl++", A_ZOOM_IN },
+    { L"Reduzir zoom", L"Ctrl+-", A_ZOOM_OUT },
+    { L"Restaurar zoom", L"Ctrl+0", A_ZOOM_RESET },
+};
+static const MenuItemDef menuH1Items[] = {
+    { L"Título 1", 0, A_H1 },
+    { L"Título 2", 0, A_H2 },
+    { L"Título 3", 0, A_H3 },
+    { L"Texto normal", 0, A_H0 },
+};
+static const MenuItemDef menuListItems[] = {
+    { L"Lista com marcas", 0, A_BULLET },
+    { L"Lista numerada", 0, A_NUM },
+};
+static const MenuItemDef menuMoreItems[] = {
+    { L"Selecionar tudo", L"Ctrl+A", A_SELALL },
+    { L"Aumentar zoom", L"Ctrl++", A_ZOOM_IN },
+    { L"Reduzir zoom", L"Ctrl+-", A_ZOOM_OUT },
+    { L"Restaurar zoom", L"Ctrl+0", A_ZOOM_RESET },
+};
+
+static const MenuItemDef* menu_items(int id, int* count) {
+    switch (id) {
+    case M_FILE: *count = (int)(sizeof(menuFileItems) / sizeof(menuFileItems[0])); return menuFileItems;
+    case M_EDIT: *count = (int)(sizeof(menuEditItems) / sizeof(menuEditItems[0])); return menuEditItems;
+    case M_VIEW: *count = (int)(sizeof(menuViewItems) / sizeof(menuViewItems[0])); return menuViewItems;
+    case M_H1: *count = (int)(sizeof(menuH1Items) / sizeof(menuH1Items[0])); return menuH1Items;
+    case M_LIST: *count = (int)(sizeof(menuListItems) / sizeof(menuListItems[0])); return menuListItems;
+    case M_MORE: *count = (int)(sizeof(menuMoreItems) / sizeof(menuMoreItems[0])); return menuMoreItems;
+    }
+    *count = 0;
+    return 0;
+}
+static int menu_anchor_x_dip10(int id) {
+    switch (id) {
+    case M_FILE: return 40;
+    case M_EDIT: return 808;
+    case M_VIEW: return 1448;
+    case M_H1: return 2184;
+    case M_LIST: return 2752;
+    case M_MORE: return 3960;
+    }
+    return 0;
+}
+static void menu_popup_rect(int id, int* x, int* y, int* w, int* h) {
+    int count = 0;
+    menu_items(id, &count);
+    *w = S(220);
+    *h = count * S(30) + S(8);
+    int px = g_ox + S10(menu_anchor_x_dip10(id));
+    if (px + *w > g_ox + g_contentW - 2) px = g_ox + g_contentW - 2 - *w;
+    if (px < g_ox) px = g_ox;
+    *x = px;
+    *y = g_editorTop + S(2);
+}
+
 /* ---------------- layout / painting ---------------- */
 static int S(int dip) { return MulDiv(dip, g_dpi, 96); }
 static int S10(int tenths) { return MulDiv(tenths, g_dpi, 960); }
@@ -1639,6 +1800,28 @@ static int text_width_w(HFONT f, const wchar_t* s, int len) {
     GetTextExtentPoint32W(gfx.scratchDC, s, len, &sz);
     SelectObject(gfx.scratchDC, old);
     return sz.cx;
+}
+
+static void draw_menu_popup(void) {
+    if (!g_menuOpen) return;
+    int x, y, w, h;
+    menu_popup_rect(g_menuOpen, &x, &y, &w, &h);
+    int b = S10(8);
+    fill_rect(x - b, y - b, w + 2 * b, h + 2 * b, PX(0x3D, 0x3D, 0x3D));
+    fill_rect(x, y, w, h, PX(0x2C, 0x2C, 0x2C));
+    int count = 0;
+    const MenuItemDef* items = menu_items(g_menuOpen, &count);
+    int pad = S(4), rowH = S(30);
+    int tx = x + S(12);
+    for (int i = 0; i < count; i++) {
+        int ry = y + pad + i * rowH;
+        if (i == g_menuHover) fill_rect(x + S(4), ry, w - S(8), rowH, PX(0x3D, 0x3D, 0x3D));
+        gdi_text(gfx.ui14, tx, ry + S(5), items[i].label, PX(0xE1, 0xE1, 0xE1), x, ry, x + w, ry + rowH);
+        if (items[i].key) {
+            int kw = text_width_w(gfx.ui12, items[i].key, (int)wlen(items[i].key));
+            gdi_text(gfx.ui12, x + w - S(12) - kw, ry + S(7), items[i].key, PX(0xA6, 0xA6, 0xA6), x, ry, x + w, ry + rowH);
+        }
+    }
 }
 
 static void render_frame(void) {
@@ -1834,13 +2017,16 @@ static void render_frame(void) {
         gdi_text_w(gfx.ui12, ox + S10(1048), stTextY, sbuf, bn, cStatus, ox, stTop, ox + g_contentW, g_editorBottom + g_statusH + 4);
         gdi_text(gfx.ui12bold, ox + S10(2184), stTextY, L"AA", cStatus, ox, stTop, ox + g_contentW, g_editorBottom + g_statusH + 4);
         gdi_text(gfx.ui12, ox + S10(2384), stTextY, L"Formatado", cStatus, ox, stTop, ox + g_contentW, g_editorBottom + g_statusH + 4);
-        gdi_text(gfx.ui12, ox + S10(3344) + 1, stTextY, L"100%", cStatus, ox, stTop, ox + g_contentW, g_editorBottom + g_statusH + 4);
+        wchar_t zbuf[16]; int zn = 0;
+        wappend_int(zbuf, &zn, g_zoom); wappend(zbuf, &zn, L"%");
+        gdi_text_w(gfx.ui12, ox + S10(3344) + 1, stTextY, zbuf, zn, cStatus, ox, stTop, ox + g_contentW, g_editorBottom + g_statusH + 4);
         const wchar_t* nls = L"Windows (CRLF)";
         if (t->newline == 2) nls = L"Macintosh (CR)";
         else if (t->newline == 3) nls = L"Unix (LF)";
         gdi_text(gfx.ui12, ox + S10(4024) + 1, stTextY, nls, cStatus, ox, stTop, ox + g_contentW, g_editorBottom + g_statusH + 4);
         gdi_text(gfx.ui12, ox + S10(5160) + 1, stTextY, L"UTF-8", cStatus, ox, stTop, ox + g_contentW, g_editorBottom + g_statusH + 4);
     }
+    draw_menu_popup();
     GdiFlush();
 }
 
@@ -2040,9 +2226,9 @@ static int hit_tab(int mx, int my, int* outClose) {
     return -1;
 }
 
-static void click_editor(int mx, int my, int extend) {
+static u32 editor_pos_from_mouse(int mx, int my) {
     Tab* t = &g_tabs[g_active];
-    if (!t->loaded) return;
+    if (!t->loaded) return 0;
     int padL = g_ox + S10(168);
     int startY = g_editorTop + S(16) - 1;
     int row = (my - startY) / g_lineH;
@@ -2056,13 +2242,143 @@ static void click_editor(int mx, int my, int extend) {
         if (lineStart >= t->pt.total) break;
     }
     u32 lineEnd = pt_line_end(&t->pt, lineStart, 0);
-    int col = (mx - padL) / g_contentW;
+    int col = (mx - padL) / g_cw;
     if (col < 0) col = 0;
     u32 pos = lineStart + (u32)col;
     if (pos > lineEnd) pos = lineEnd;
+    return pos;
+}
+
+static void click_editor(int mx, int my, int extend) {
+    Tab* t = &g_tabs[g_active];
+    if (!t->loaded) return;
+    u32 pos = editor_pos_from_mouse(mx, my);
     t->caret = pos;
     if (!extend) t->anchor = pos;
     ensure_caret_visible_and_redraw();
+}
+
+static void select_word_at_mouse(int mx, int my) {
+    Tab* t = &g_tabs[g_active];
+    if (!t->loaded) return;
+    u32 pos = editor_pos_from_mouse(mx, my);
+    u32 len = t->pt.total;
+    u8 b = 0;
+    if (pos < len) pt_copy(&t->pt, pos, 1, &b);
+    int isw = (b=='_' || (b>='0'&&b<='9') || (b>='A'&&b<='Z') || (b>='a'&&b<='z') || b>=0x80);
+    u32 a = pos, c = pos;
+    if (isw) {
+        while (a > 0) {
+            u8 q = 0; pt_copy(&t->pt, a - 1, 1, &q);
+            int qw = (q=='_' || (q>='0'&&q<='9') || (q>='A'&&q<='Z') || (q>='a'&&q<='z') || q>=0x80);
+            if (!qw) break;
+            a--;
+        }
+        while (c < len) {
+            u8 q = 0; pt_copy(&t->pt, c, 1, &q);
+            int qw = (q=='_' || (q>='0'&&q<='9') || (q>='A'&&q<='Z') || (q>='a'&&q<='z') || q>=0x80);
+            if (!qw) break;
+            c++;
+        }
+    }
+    t->anchor = a; t->caret = c;
+    redraw();
+}
+
+static void wrap_selection_markers(Tab* t, const char* mark) {
+    u32 m = slen(mark);
+    u32 a = t->anchor < t->caret ? t->anchor : t->caret;
+    u32 c = t->anchor < t->caret ? t->caret : t->anchor;
+    if (a > t->pt.total) a = t->pt.total;
+    if (c > t->pt.total) c = t->pt.total;
+    if (a == c) {
+        u8 buf[16];
+        memcpy(buf, mark, m); memcpy(buf + m, mark, m);
+        tab_edit(t, a, 0, buf, 2 * m, 0);
+        t->anchor = a + m; t->caret = a + m;
+    } else {
+        u32 len = c - a;
+        u8* out = (u8*)xalloc(2 * m + len);
+        memcpy(out, mark, m);
+        pt_copy(&t->pt, a, len, out + m);
+        memcpy(out + m + len, mark, m);
+        tab_edit(t, a, len, out, 2 * m + len, 0);
+        xfree(out);
+        t->anchor = a + m; t->caret = a + m + len;
+    }
+    ensure_caret_visible_and_redraw();
+}
+
+static void apply_line_prefix(Tab* t, const char* prefix, int normal) {
+    u32 pos = t->caret > t->pt.total ? t->pt.total : t->caret;
+    u32 ls = pt_line_start(&t->pt, pos);
+    u8 head[4] = {0,0,0,0};
+    u32 hlen = t->pt.total - ls; if (hlen > 4) hlen = 4;
+    if (hlen) pt_copy(&t->pt, ls, hlen, head);
+    int oldLen = 0;
+    if (hlen >= 4 && head[0]=='#' && head[1]=='#' && head[2]=='#' && head[3]==' ') oldLen = 4;
+    else if (hlen >= 3 && head[0]=='#' && head[1]=='#' && head[2]==' ') oldLen = 3;
+    else if (hlen >= 2 && head[0]=='#' && head[1]==' ') oldLen = 2;
+    else if (hlen >= 3 && head[0]=='1' && head[1]=='.' && head[2]==' ') oldLen = 3;
+    else if (hlen >= 2 && head[0]=='-' && head[1]==' ') oldLen = 2;
+    if (oldLen) tab_edit(t, ls, (u32)oldLen, 0, 0, 0);
+    if (!normal && prefix && prefix[0]) {
+        tab_edit(t, ls, 0, (const u8*)prefix, slen(prefix), 0);
+    }
+    ensure_caret_visible_and_redraw();
+}
+
+static void menu_execute(int act) {
+    if (g_tabCount <= 0) return;
+    Tab* t = &g_tabs[g_active];
+    switch (act) {
+    case A_NEW: new_tab(); break;
+    case A_OPEN: open_file_dialog(); break;
+    case A_SAVE: if (tab_save(t, 0)) { update_window_title(); redraw(); } break;
+    case A_SAVEAS: if (tab_save(t, 1)) { update_window_title(); redraw(); } break;
+    case A_CLOSE: close_tab(g_active); break;
+    case A_EXIT: PostMessageW(g_hwnd, WM_CLOSE, 0, 0); break;
+    case A_UNDO: tab_undo(t); ensure_caret_visible_and_redraw(); break;
+    case A_REDO: tab_redo(t); ensure_caret_visible_and_redraw(); break;
+    case A_CUT: copy_selection(t, 1); break;
+    case A_COPY: copy_selection(t, 0); break;
+    case A_PASTE: paste_clipboard(t); break;
+    case A_SELALL: t->anchor = 0; t->caret = t->pt.total; ensure_caret_visible_and_redraw(); break;
+    case A_ZOOM_IN: set_zoom(g_zoom + 10); break;
+    case A_ZOOM_OUT: set_zoom(g_zoom - 10); break;
+    case A_ZOOM_RESET: set_zoom(100); break;
+    case A_H1: apply_line_prefix(t, "# ", 0); break;
+    case A_H2: apply_line_prefix(t, "## ", 0); break;
+    case A_H3: apply_line_prefix(t, "### ", 0); break;
+    case A_H0: apply_line_prefix(t, 0, 1); break;
+    case A_BULLET: apply_line_prefix(t, "- ", 0); break;
+    case A_NUM: apply_line_prefix(t, "1. ", 0); break;
+    }
+}
+
+static int menu_bar_hit(int mx, int my) {
+    if (my < g_menuY || my > g_editorTop) return -1;
+    int cx = mx - g_ox;
+    if (cx >= S10(40) && cx < S10(728)) return M_FILE;
+    if (cx >= S10(808) && cx < S10(1368)) return M_EDIT;
+    if (cx >= S10(1448) && cx < S10(1848)) return M_VIEW;
+    if (cx >= S10(2184) && cx < S10(2752)) return M_H1;
+    if (cx >= S10(2752) && cx < S10(3320)) return M_LIST;
+    if (cx >= S10(3960) && cx < S10(4280)) return M_MORE;
+    return -1;
+}
+
+static int menu_popup_hit(int mx, int my) {
+    if (!g_menuOpen) return -1;
+    int x, y, w, h;
+    menu_popup_rect(g_menuOpen, &x, &y, &w, &h);
+    int pad = S(4), rowH = S(30);
+    int count = 0;
+    menu_items(g_menuOpen, &count);
+    if (mx < x || mx >= x + w || my < y || my >= y + h) return -1;
+    int idx = (my - y - pad) / rowH;
+    if (idx < 0 || idx >= count) return -1;
+    return idx;
 }
 
 static void load_active_after_show(void) {
@@ -2182,6 +2498,25 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         int mx = (short)(lp & 0xFFFF), my = (short)((lp >> 16) & 0xFFFF);
         SetFocus(hwnd);
         int ccx = mx - g_ox;
+        if (g_menuOpen) {
+            int idx = menu_popup_hit(mx, my);
+            if (idx >= 0) {
+                int count = 0;
+                const MenuItemDef* items = menu_items(g_menuOpen, &count);
+                int act = (idx < count) ? items[idx].act : 0;
+                g_menuOpen = 0; g_menuHover = -1;
+                if (act) menu_execute(act);
+                redraw();
+                return 0;
+            }
+            int mid = menu_bar_hit(mx, my);
+            if (mid >= 0) {
+                g_menuOpen = (mid == g_menuOpen) ? 0 : mid;
+                g_menuHover = -1; redraw(); return 0;
+            }
+            g_menuOpen = 0; g_menuHover = -1; redraw();
+            return 0;
+        }
         if (my >= 0 && my <= S10(320)) {
             int bw = S10(464);
             int minX = S10(4844), maxX = S10(5308), closeX = S10(5780);
@@ -2209,13 +2544,65 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             if (ti >= 0) { if (close) close_tab(ti); else select_tab(ti); }
             return 0;
         }
+        if (my >= g_menuY && my <= g_editorTop) {
+            int mid = menu_bar_hit(mx, my);
+            if (mid >= 0) { g_menuOpen = mid; g_menuHover = -1; redraw(); return 0; }
+            if (ccx >= S10(3320) && ccx < S10(3640)) {
+                ensure_active_loaded();
+                wrap_selection_markers(&g_tabs[g_active], "**");
+                return 0;
+            }
+            if (ccx >= S10(3640) && ccx < S10(3960)) {
+                ensure_active_loaded();
+                wrap_selection_markers(&g_tabs[g_active], "*");
+                return 0;
+            }
+            return 0;
+        }
         if (my >= g_editorTop && my < g_editorBottom) {
-            click_editor(mx, my, (GetKeyState(VK_SHIFT) & 0x8000) != 0);
+            ensure_active_loaded();
+            click_editor(mx, my, (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0);
+            g_dragging = 1;
+            SetCapture(hwnd);
+            return 0;
+        }
+        return 0;
+    }
+    case WM_LBUTTONUP:
+        if (g_dragging) { g_dragging = 0; ReleaseCapture(); }
+        return 0;
+    case WM_MOUSEMOVE: {
+        int mx = (short)(lp & 0xFFFF);
+        int my = (short)((lp >> 16) & 0xFFFF);
+        if (g_menuOpen) {
+            int idx = menu_popup_hit(mx, my);
+            if (idx != g_menuHover) { g_menuHover = idx; redraw(); }
+        }
+        if (g_dragging && (wp & MK_LBUTTON) && g_tabCount > 0) {
+            Tab* t = &g_tabs[g_active];
+            if (t->loaded) {
+                t->caret = editor_pos_from_mouse(mx, my);
+                scroll_to_caret(t);
+                redraw();
+            }
+        }
+        return 0;
+    }
+    case WM_LBUTTONDBLCLK: {
+        int mx = (short)(lp & 0xFFFF);
+        int my = (short)((lp >> 16) & 0xFFFF);
+        if (my >= g_editorTop && my < g_editorBottom) {
+            ensure_active_loaded();
+            select_word_at_mouse(mx, my);
         }
         return 0;
     }
     case WM_MOUSEWHEEL: {
         int delta = (short)((wp >> 16) & 0xFFFF);
+        if (GetAsyncKeyState(VK_CONTROL) & 0x8000) {
+            set_zoom(g_zoom + (delta > 0 ? 10 : -10));
+            return 0;
+        }
         wheel_scroll(delta / 120 * 3);
         return 0;
     }
@@ -2232,6 +2619,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     }
     case WM_KEYDOWN: {
+        if (wp == VK_ESCAPE && g_menuOpen) { g_menuOpen = 0; g_menuHover = -1; redraw(); return 0; }
         if (g_tabCount <= 0) return 0;
         ensure_active_loaded();
         Tab* t = &g_tabs[g_active];
@@ -2240,6 +2628,9 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         if (ctrl) {
             switch (wp) {
             case 'N': case 'T': new_tab(); return 0;
+            case VK_OEM_PLUS: case VK_ADD: set_zoom(g_zoom + 10); return 0;
+            case VK_OEM_MINUS: case VK_SUBTRACT: set_zoom(g_zoom - 10); return 0;
+            case '0': case VK_NUMPAD0: set_zoom(100); return 0;
             case 'O': open_file_dialog(); return 0;
             case 'S': tab_save(t, shift); update_window_title(); redraw(); return 0;
             case 'W': close_tab(g_active); return 0;
@@ -2374,7 +2765,7 @@ static int app_run(void) {
     WNDCLASSEXW wc;
     memset(&wc, 0, sizeof(wc));
     wc.cbSize = sizeof(wc);
-    wc.style = CS_HREDRAW | CS_VREDRAW;
+    wc.style = CS_HREDRAW | CS_VREDRAW | CS_DBLCLKS;
     wc.lpfnWndProc = WndProc;
     wc.hInstance = g_inst;
     wc.hCursor = LoadCursorW(0, IDC_IBEAM);

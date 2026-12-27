@@ -12,9 +12,12 @@ Smallest/fastest standalone Win32 Notepad replacement.
   lazy 64 KB prefix scan.
 - **Startup:** `PerMonitorV2` manifest, `GetCommandLineW` custom parser (`-z` skips IFEO
   `notepad.exe` token), window shown before active-file I/O, DWM dark titlebar loaded lazily.
-- **Editing:** tabs, new/open/save/save as/close, undo/redo, selection, clipboard copy/cut/paste,
-  arrows/home/end/page keys, mouse click, wheel scroll, status bar (Ln/Col/chars/encoding/EOL),
+- **Editing:** tabs, new/open/save/save as/close, undo/redo, selection (drag, double-click word,
+  Shift+arrows), clipboard copy/cut/paste, bold/italic wrapping, H1/list prefixes, arrows/home/end/
+  page keys, mouse wheel, Ctrl+wheel/Ctrl+± zoom, status bar (Ln/Col/chars/encoding/EOL/zoom),
   dirty title, and a minimal lazy session file.
+- **Menus:** clickable dark dropdown menus for Ficheiro, Editar, Ver, H1/Títulos, Listas and More,
+  with shortcuts, hover highlight and Escape/outside-click dismissal.
 - **Parity + icon:** embedded Notepad icon resource (window/taskbar/title strip), custom
   798x784 extended dark frame, rounded active tab, scroll arrows, add-tab, caption buttons
   with resizing/snap support, Portuguese menu/toolbar (Ficheiro/Editar/Ver/H1/list/B/I/...),
