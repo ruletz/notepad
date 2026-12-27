@@ -16,16 +16,16 @@ Smallest/fastest standalone Win32 Notepad replacement.
   Shift+arrows), clipboard copy/cut/paste, bold/italic wrapping, H1/list prefixes, arrows/home/end/
   page keys, mouse wheel, Ctrl+wheel/Ctrl+± zoom, status bar (Ln/Col/chars/encoding/EOL/zoom),
   dirty title, and a minimal lazy session file.
-- **Menus:** clickable dark dropdown menus for Ficheiro, Editar, Ver, H1/Títulos, Listas and More,
-  with shortcuts, hover highlight and Escape/outside-click dismissal.
-- **Save warning panel:** custom dark Windows 11-style ContentDialog overlay (dimmed background,
-  rounded panel, wrapped Portuguese prompt, `Guardar` accent button, `Não guardar`, `Cancelar`;
+- **Menus:** clickable dark dropdown menus for File, Edit, View, H1/Headings, Lists and More,
+  with standard Windows shortcuts, hover highlight and Escape/outside-click dismissal.
+- **Save warning panel:** compact dark Windows 11-style ContentDialog overlay (dimmed background,
+  rounded panel, wrapped English prompt, `Save` accent button, `Don't save`, `Cancel`;
   mouse hover/click and Enter/Esc support) replaces native MessageBox.
 - **Parity + icon:** embedded Notepad icon resource (window/taskbar/title strip), custom
   798x784 extended dark frame, rounded active tab, scroll arrows, add-tab, caption buttons
-  with resizing/snap support, Portuguese menu/toolbar (Ficheiro/Editar/Ver/H1/list/B/I/...),
+  with resizing/snap support, English menu/toolbar (File/Edit/View/H1/list/B/I/...),
   calibrated editor padding/line metrics and status bar separators/items at 125% DPI.
 
-Build: `cmd /c native-notepad\build.bat` → `native-notepad\notepad.exe` (~52 KB).
+Build: `cmd /c native-notepad\build.bat` → `native-notepad\notepad.exe` (~64 KB).
 
 Current status: core editor/rendering is working; session/tab polish can be extended later.

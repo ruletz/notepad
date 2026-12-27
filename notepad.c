@@ -689,7 +689,7 @@ static int S(int dip);
 static int S10(int tenths);
 static int ask_save_changes_panel(const wchar_t* tabTitle);
 static void set_title_basename(Tab* t) {
-    if (!t->path[0]) { wcopy(t->title, L"Sem título", TITLE_CAP); return; }
+    if (!t->path[0]) { wcopy(t->title, L"Untitled", TITLE_CAP); return; }
     const wchar_t* base = t->path;
     for (const wchar_t* p = t->path; *p; p++) if (*p == L'\\' || *p == L'/') base = p + 1;
     wcopy(t->title, base, TITLE_CAP);
@@ -716,7 +716,7 @@ static void tab_init_blank(Tab* t) {
     t->loaded = 1;
     t->enc = 5;
     t->newline = 1;
-    wcopy(t->title, L"Sem título", TITLE_CAP);
+    wcopy(t->title, L"Untitled", TITLE_CAP);
     pt_init(&t->pt, 0, 0);
 }
 
@@ -800,7 +800,7 @@ static void update_window_title(void) {
     int i = 0;
     if (t->dirty) { buf[i++] = L'*'; }
     for (const wchar_t* p = t->title; *p && i < TITLE_CAP; p++) buf[i++] = *p;
-    const wchar_t* suffix = L" - Bloco de notas";
+    const wchar_t* suffix = L" - Notepad";
     for (const wchar_t* p = suffix; *p && i < (int)(TITLE_CAP + 30); p++) buf[i++] = *p;
     buf[i] = 0;
     SetWindowTextW(g_hwnd, buf);
@@ -1549,41 +1549,41 @@ typedef struct MenuItemDef {
 } MenuItemDef;
 
 static const MenuItemDef menuFileItems[] = {
-    { L"Novo separador", L"Ctrl+N", A_NEW },
-    { L"Abrir...", L"Ctrl+O", A_OPEN },
-    { L"Guardar", L"Ctrl+S", A_SAVE },
-    { L"Guardar como...", L"Ctrl+Shift+S", A_SAVEAS },
-    { L"Fechar separador", L"Ctrl+W", A_CLOSE },
-    { L"Sair", L"Alt+F4", A_EXIT },
+    { L"New tab", L"Ctrl+N", A_NEW },
+    { L"Open...", L"Ctrl+O", A_OPEN },
+    { L"Save", L"Ctrl+S", A_SAVE },
+    { L"Save as...", L"Ctrl+Shift+S", A_SAVEAS },
+    { L"Close tab", L"Ctrl+W", A_CLOSE },
+    { L"Exit", L"Alt+F4", A_EXIT },
 };
 static const MenuItemDef menuEditItems[] = {
-    { L"Anular", L"Ctrl+Z", A_UNDO },
-    { L"Repetir", L"Ctrl+Y", A_REDO },
-    { L"Cortar", L"Ctrl+X", A_CUT },
-    { L"Copiar", L"Ctrl+C", A_COPY },
-    { L"Colar", L"Ctrl+V", A_PASTE },
-    { L"Selecionar tudo", L"Ctrl+A", A_SELALL },
+    { L"Undo", L"Ctrl+Z", A_UNDO },
+    { L"Redo", L"Ctrl+Y", A_REDO },
+    { L"Cut", L"Ctrl+X", A_CUT },
+    { L"Copy", L"Ctrl+C", A_COPY },
+    { L"Paste", L"Ctrl+V", A_PASTE },
+    { L"Select all", L"Ctrl+A", A_SELALL },
 };
 static const MenuItemDef menuViewItems[] = {
-    { L"Aumentar zoom", L"Ctrl++", A_ZOOM_IN },
-    { L"Reduzir zoom", L"Ctrl+-", A_ZOOM_OUT },
-    { L"Restaurar zoom", L"Ctrl+0", A_ZOOM_RESET },
+    { L"Zoom in", L"Ctrl++", A_ZOOM_IN },
+    { L"Zoom out", L"Ctrl+-", A_ZOOM_OUT },
+    { L"Reset zoom", L"Ctrl+0", A_ZOOM_RESET },
 };
 static const MenuItemDef menuH1Items[] = {
-    { L"Título 1", 0, A_H1 },
-    { L"Título 2", 0, A_H2 },
-    { L"Título 3", 0, A_H3 },
-    { L"Texto normal", 0, A_H0 },
+    { L"Heading 1", 0, A_H1 },
+    { L"Heading 2", 0, A_H2 },
+    { L"Heading 3", 0, A_H3 },
+    { L"Normal text", 0, A_H0 },
 };
 static const MenuItemDef menuListItems[] = {
-    { L"Lista com marcas", 0, A_BULLET },
-    { L"Lista numerada", 0, A_NUM },
+    { L"Bulleted list", 0, A_BULLET },
+    { L"Numbered list", 0, A_NUM },
 };
 static const MenuItemDef menuMoreItems[] = {
-    { L"Selecionar tudo", L"Ctrl+A", A_SELALL },
-    { L"Aumentar zoom", L"Ctrl++", A_ZOOM_IN },
-    { L"Reduzir zoom", L"Ctrl+-", A_ZOOM_OUT },
-    { L"Restaurar zoom", L"Ctrl+0", A_ZOOM_RESET },
+    { L"Select all", L"Ctrl+A", A_SELALL },
+    { L"Zoom in", L"Ctrl++", A_ZOOM_IN },
+    { L"Zoom out", L"Ctrl+-", A_ZOOM_OUT },
+    { L"Reset zoom", L"Ctrl+0", A_ZOOM_RESET },
 };
 
 static const MenuItemDef* menu_items(int id, int* count) {
@@ -1601,8 +1601,8 @@ static const MenuItemDef* menu_items(int id, int* count) {
 static int menu_anchor_x_dip10(int id) {
     switch (id) {
     case M_FILE: return 40;
-    case M_EDIT: return 808;
-    case M_VIEW: return 1448;
+    case M_EDIT: return 488;
+    case M_VIEW: return 928;
     case M_H1: return 2184;
     case M_LIST: return 2752;
     case M_MORE: return 3960;
@@ -1844,29 +1844,26 @@ static void fill_round_rect(int x, int y, int w, int h, int r, u32 col) {
     }
 }
 
-static const wchar_t* dlg_btn_labels[3] = { L"Guardar", L"Não guardar", L"Cancelar" };
+static const wchar_t* dlg_btn_labels[3] = { L"Save", L"Don't save", L"Cancel" };
 
 static void dialog_rects(int* ox, int* oy, int* ow, int* oh, int bx[3], int bw[3], int* by, int* bh) {
-    int w = S(400);
-    if (w > g_contentW - S(32)) w = g_contentW - S(32);
-    if (w < S(260)) w = S(260);
-    int h = S(184);
-    if (h > g_contentH - S(32)) h = g_contentH - S(32);
+    int w = S(300);
+    if (w > g_contentW - S(24)) w = g_contentW - S(24);
+    if (w < S(220)) w = S(220);
+    int h = S(140);
+    if (h > g_contentH - S(24)) h = g_contentH - S(24);
     int x = g_ox + (g_contentW - w) / 2;
     int y = (g_contentH - h) / 2;
     *ox = x; *oy = y; *ow = w; *oh = h;
-    int pad = S(24), gap = S(8);
-    int btnH = S(32);
+    int pad = S(18), gap = S(6);
+    int btnH = S(28);
     *by = y + h - pad - btnH;
     *bh = btnH;
-    int total = 0;
     for (int i = 0; i < 3; i++) {
-        int tw = text_width_w(gfx.ui14, dlg_btn_labels[i], (int)wlen(dlg_btn_labels[i]));
-        bw[i] = tw + S(28);
-        if (bw[i] < S(72)) bw[i] = S(72);
-        total += bw[i];
+        int tw = text_width_w(gfx.ui12, dlg_btn_labels[i], (int)wlen(dlg_btn_labels[i]));
+        bw[i] = tw + S(20);
+        if (bw[i] < S(56)) bw[i] = S(56);
     }
-    total += gap * 2;
     int cur = x + w - pad;
     for (int i = 2; i >= 0; i--) {
         bx[i] = cur - bw[i];
@@ -1940,18 +1937,18 @@ static void draw_dialog(void) {
     int rad = S(8);
     fill_round_rect(x - 1, y - 1, w + 2, h + 2, rad + 1, PX(0x3D, 0x3D, 0x3D));
     fill_round_rect(x, y, w, h, rad, PX(0x2C, 0x2C, 0x2C));
-    int pad = S(24);
-    gdi_text(gfx.ui20semi, x + pad, y + pad, L"Guardar alterações", PX(0xFF, 0xFF, 0xFF), x, y, x + w, y + h);
+    int pad = S(18);
+    gdi_text(gfx.ui16semi, x + pad, y + pad - S(1), L"Save changes", PX(0xFF, 0xFF, 0xFF), x, y, x + w, y + h);
     wchar_t msg[TITLE_CAP + 100]; int mn = 0;
-    wappend(msg, &mn, L"Quer guardar as alterações a ");
+    wappend(msg, &mn, L"Do you want to save changes to ");
     for (const wchar_t* q = g_dlgName; *q && mn < TITLE_CAP + 80; q++) msg[mn++] = *q;
     msg[mn++] = L'?'; msg[mn] = 0;
     wchar_t lines[4][TITLE_CAP + 80];
-    int nl = dialog_wrap(gfx.ui14, msg, w - 2 * pad, lines, 4);
-    int lineH = S(20);
-    int my = y + pad + S(42);
+    int nl = dialog_wrap(gfx.ui12, msg, w - 2 * pad, lines, 4);
+    int lineH = S(17);
+    int my = y + pad + S(24);
     for (int i = 0; i < nl; i++) {
-        gdi_text(gfx.ui14, x + pad, my, lines[i], PX(0xE1, 0xE1, 0xE1), x, y, x + w, y + h);
+        gdi_text(gfx.ui12, x + pad, my, lines[i], PX(0xE1, 0xE1, 0xE1), x, y, x + w, y + h);
         my += lineH;
     }
     for (int i = 0; i < 3; i++) {
@@ -1961,9 +1958,9 @@ static void draw_dialog(void) {
             bg = (i == 0) ? PX(0x7C, 0xD6, 0xFF) : PX(0x3D, 0x3D, 0x3D);
         }
         fill_round_rect(bx[i], by, bw[i], bh, S(4), bg);
-        int tw = text_width_w(gfx.ui14, dlg_btn_labels[i], (int)wlen(dlg_btn_labels[i]));
+        int tw = text_width_w(gfx.ui12, dlg_btn_labels[i], (int)wlen(dlg_btn_labels[i]));
         int tx = bx[i] + (bw[i] - tw) / 2;
-        gdi_text(gfx.ui14, tx, by + S(6), dlg_btn_labels[i], fg, bx[i], by, bx[i] + bw[i], by + bh);
+        gdi_text(gfx.ui12, tx, by + S(5), dlg_btn_labels[i], fg, bx[i], by, bx[i] + bw[i], by + bh);
     }
 }
 
@@ -2089,9 +2086,9 @@ static void render_frame(void) {
 
     /* menu bar */
     int menuYText = g_menuY + S(9) - 2;
-    gdi_text(gfx.ui14, ox + S10(144), menuYText, L"Ficheiro", cSoft, ox, g_menuY, ox + g_contentW, g_editorTop);
-    gdi_text(gfx.ui14, ox + S10(912), menuYText, L"Editar", cSoft, ox, g_menuY, ox + g_contentW, g_editorTop);
-    gdi_text(gfx.ui14, ox + S10(1552), menuYText, L"Ver", cSoft, ox, g_menuY, ox + g_contentW, g_editorTop);
+    gdi_text(gfx.ui14, ox + S10(144), menuYText, L"File", cSoft, ox, g_menuY, ox + g_contentW, g_editorTop);
+    gdi_text(gfx.ui14, ox + S10(592), menuYText, L"Edit", cSoft, ox, g_menuY, ox + g_contentW, g_editorTop);
+    gdi_text(gfx.ui14, ox + S10(1032), menuYText, L"View", cSoft, ox, g_menuY, ox + g_contentW, g_editorTop);
     gdi_text(gfx.ui14semi, ox + S10(2288) - 1, menuYText - S(3) + 1, L"H1", cSoft, ox, g_menuY, ox + g_contentW, g_editorTop);
     draw_chevron_down(ox + 317, 68, 11, 5, cSoft);
     /* list icon (antialiased) */
@@ -2179,10 +2176,10 @@ static void render_frame(void) {
         wappend(sbuf, &bn, L"Ln "); wappend_int(sbuf, &bn, line);
         wappend(sbuf, &bn, L", Col "); wappend_int(sbuf, &bn, col);
         gdi_text_w(gfx.ui12, ox + S10(224), stTextY, sbuf, bn, cStatus, ox, stTop, ox + g_contentW, g_editorBottom + g_statusH + 4);
-        bn = 0; wappend_int(sbuf, &bn, (int)chars); wappend(sbuf, &bn, L" carateres");
+        bn = 0; wappend_int(sbuf, &bn, (int)chars); wappend(sbuf, &bn, L" characters");
         gdi_text_w(gfx.ui12, ox + S10(1048), stTextY, sbuf, bn, cStatus, ox, stTop, ox + g_contentW, g_editorBottom + g_statusH + 4);
         gdi_text(gfx.ui12bold, ox + S10(2184), stTextY, L"AA", cStatus, ox, stTop, ox + g_contentW, g_editorBottom + g_statusH + 4);
-        gdi_text(gfx.ui12, ox + S10(2384), stTextY, L"Formatado", cStatus, ox, stTop, ox + g_contentW, g_editorBottom + g_statusH + 4);
+        gdi_text(gfx.ui12, ox + S10(2384), stTextY, L"Formatted", cStatus, ox, stTop, ox + g_contentW, g_editorBottom + g_statusH + 4);
         wchar_t zbuf[16]; int zn = 0;
         wappend_int(zbuf, &zn, g_zoom); wappend(zbuf, &zn, L"%");
         gdi_text_w(gfx.ui12, ox + S10(3344) + 1, stTextY, zbuf, zn, cStatus, ox, stTop, ox + g_contentW, g_editorBottom + g_statusH + 4);
@@ -2526,9 +2523,9 @@ static void menu_execute(int act) {
 static int menu_bar_hit(int mx, int my) {
     if (my < g_menuY || my > g_editorTop) return -1;
     int cx = mx - g_ox;
-    if (cx >= S10(40) && cx < S10(728)) return M_FILE;
-    if (cx >= S10(808) && cx < S10(1368)) return M_EDIT;
-    if (cx >= S10(1448) && cx < S10(1848)) return M_VIEW;
+    if (cx >= S10(40) && cx < S10(460)) return M_FILE;
+    if (cx >= S10(488) && cx < S10(908)) return M_EDIT;
+    if (cx >= S10(928) && cx < S10(1348)) return M_VIEW;
     if (cx >= S10(2184) && cx < S10(2752)) return M_H1;
     if (cx >= S10(2752) && cx < S10(3320)) return M_LIST;
     if (cx >= S10(3960) && cx < S10(4280)) return M_MORE;
