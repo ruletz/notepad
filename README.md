@@ -17,7 +17,7 @@ Smallest/fastest standalone Win32 Notepad replacement.
 - **Editing:** tabs, new/open/save/save as/close, undo/redo, selection (drag, double-click word,
   Shift+arrows, Ctrl+Shift+word), clipboard copy/cut/paste, right-click context menu,
   Ctrl+Left/Right word navigation, Ctrl+Backspace/Ctrl+Delete word deletion, blinking caret,
-  bold/italic wrapping, H1/list prefixes, arrows/home/end/page keys, mouse wheel,
+  bold/italic wrapping, H1/list prefixes, arrows/home/end/PageUp/PageDown keys, mouse wheel,
   Ctrl+wheel/Ctrl+± zoom, status bar (Ln/Col/chars/encoding/EOL/zoom),
   dirty title, Find/Replace bar (`Ctrl+F` prefilled from selection, `Ctrl+H`, `F3`, `Shift+F3`,
   match-case toggle, Portuguese labels/placeholders), drag-and-drop files onto the window,
@@ -25,7 +25,9 @@ Smallest/fastest standalone Win32 Notepad replacement.
 - **Menus:** clickable dark dropdown menus for Ficheiro, Editar, Ver, H1/Títulos, Listas and More,
   with standard Windows shortcuts, hover highlight and Escape/outside-click dismissal.
 - **Word wrap:** Ver → `Quebra de linha` toggle with checked menu item, word-boundary wrapping,
-  caret/selection/click/Home/End/Up/Down mapping across wrapped visual rows with column preservation.
+  caret/selection/click/Home/End/Up/Down mapping across wrapped visual rows with column preservation,
+  visual-row wheel/PageUp/PageDown scrolling inside long wrapped lines, and 16 KB per-line
+  render buffers so long single-line files display without truncating at 2 KB.
 - **Save warning panel:** full-size dark Windows 11-style ContentDialog overlay (505×257 DIP,
   dimmed background, slightly rounded bordered panel, wrapped Portuguese prompt, `Guardar`
   accent button, `Não guardar`, `Cancelar`; AA corners, mouse hover/click and Enter/Esc support).

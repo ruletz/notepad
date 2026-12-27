@@ -628,6 +628,8 @@ static void pt_free(PT* pt) {
 }
 
 /* ---------------- Tab / undo ---------------- */
+#define LINE_BUF 16384
+#define WRAP_CHUNKS 512
 #define MAX_TABS 512
 #define MAX_UNDO 64
 #define PATH_CAP 1024
@@ -655,6 +657,7 @@ typedef struct Tab {
     u32 caret;
     u32 anchor;
     u32 topOffset;
+    u32 topWrapRow;
     u32 enc;
     u32 newline;
     wchar_t path[PATH_CAP];
@@ -693,6 +696,7 @@ static void open_find(int mode);
 static void close_find(void);
 static void find_step(int dir);
 static void find_enter_key(void);
+static void move_line(Tab* t, int dir, int extend);
 static void set_title_basename(Tab* t) {
     if (!t->path[0]) { wcopy(t->title, L"Sem título", TITLE_CAP); return; }
     const wchar_t* base = t->path;
@@ -899,6 +903,7 @@ static void ensure_active_loaded(void) {
     if (!t->loaded) {
         load_tab_file(t);
         t->topOffset = 0;
+        t->topWrapRow = 0;
         t->caret = 0; t->anchor = 0;
     }
 }
@@ -1482,6 +1487,7 @@ static void open_path_in_tab(const wchar_t* path) {
     t->enc = 5; t->newline = 1;
     load_tab_file(t);
     t->topOffset = 0;
+    t->topWrapRow = 0;
     g_active = idx;
     ensure_tab_visible();
     update_window_title();
@@ -2011,10 +2017,38 @@ static int wrap_chunks_disp(const u8* disp, u32 dl, u32* starts, u32* lens, int 
     return n;
 }
 static u32 wrap_rows_for_raw(const u8* raw, u32 rawLen) {
-    u8 disp[2048];
+    static u8 disp[LINE_BUF];
+    static u32 st[WRAP_CHUNKS], ln[WRAP_CHUNKS];
     u32 dl = expand_line_disp(raw, rawLen, disp, sizeof(disp));
-    u32 st[256], ln[256];
-    return (u32)wrap_chunks_disp(disp, dl, st, ln, 256);
+    return (u32)wrap_chunks_disp(disp, dl, st, ln, WRAP_CHUNKS);
+}
+static u32 line_wrap_rows_at(Tab* t, u32 lineStart, u32* nextOut) {
+    static u8 line[LINE_BUF];
+    u32 outLen = 0, lineBytes = 0, next = t->pt.total;
+    pt_next_line(&t->pt, lineStart, line, LINE_BUF - 8, &outLen, &lineBytes, &next);
+    if (nextOut) *nextOut = next;
+    u32 rl = outLen;
+    if (rl > 0 && line[rl - 1] == '\r') rl--;
+    return wrap_rows_for_raw(line, rl);
+}
+static void line_wrap_load(Tab* t, u32 lineStart, u8* line, u8* disp, u32* starts, u32* lens,
+                           int* rows, u32* rawLen, u32* nextOut, u32* dlOut) {
+    u32 outLen = 0, lineBytes = 0, next = t->pt.total;
+    pt_next_line(&t->pt, lineStart, line, LINE_BUF - 8, &outLen, &lineBytes, &next);
+    u32 rl = outLen;
+    if (rl > 0 && line[rl - 1] == '\r') rl--;
+    u32 dl = expand_line_disp(line, rl, disp, LINE_BUF);
+    *rawLen = rl;
+    *nextOut = next;
+    *dlOut = dl;
+    *rows = wrap_chunks_disp(disp, dl, starts, lens, WRAP_CHUNKS);
+}
+static int wrap_chunk_for_col(u32 visCol, const u32* starts, const u32* lens, int rows) {
+    for (int r = 0; r < rows; r++) {
+        u32 s = starts[r], e = s + lens[r];
+        if (visCol >= s && visCol < e) return r;
+    }
+    return rows > 0 ? rows - 1 : 0;
 }
 
 static void scroll_to_caret(Tab* t) {
@@ -2023,6 +2057,7 @@ static void scroll_to_caret(Tab* t) {
     if (caret > t->pt.total) caret = t->pt.total;
     u32 lineStart = pt_line_start(&t->pt, caret);
     if (!g_wordWrap) {
+        t->topWrapRow = 0;
         if (lineStart < t->topOffset) t->topOffset = lineStart;
         else {
             u32 row = pt_nl_range(&t->pt, t->topOffset, caret);
@@ -2037,39 +2072,67 @@ static void scroll_to_caret(Tab* t) {
         }
         return;
     }
-    if (lineStart < t->topOffset) { t->topOffset = lineStart; return; }
-    u8 line[2048];
-    u32 row = 0;
-    u32 cur = t->topOffset;
-    int vis = count_visible_lines();
-    while (cur < lineStart) {
-        u32 outLen = 0, lineBytes = 0, next = t->pt.total;
-        pt_next_line(&t->pt, cur, line, 2040, &outLen, &lineBytes, &next);
-        u32 rawLen = lineBytes;
-        if (rawLen > 0 && outLen > 0 && line[outLen > 0 ? outLen - 1 : 0] == '\r') rawLen--;
-        if (rawLen > outLen) rawLen = outLen;
-        row += wrap_rows_for_raw(line, rawLen);
-        if (next <= cur || next > t->pt.total) break;
-        cur = next;
-    }
-    u32 outLen = 0, lineBytes = 0, next = t->pt.total;
-    pt_next_line(&t->pt, lineStart, line, 2040, &outLen, &lineBytes, &next);
-    u32 rawLen = lineBytes;
-    if (rawLen > 0 && outLen > 0 && line[outLen - 1] == '\r') rawLen--;
-    if (rawLen > outLen) rawLen = outLen;
+    if (t->topOffset > t->pt.total) { t->topOffset = 0; t->topWrapRow = 0; }
+    if (lineStart < t->topOffset) { t->topOffset = lineStart; t->topWrapRow = 0; }
+    static u8 line[LINE_BUF], disp[LINE_BUF];
+    static u32 starts[WRAP_CHUNKS], lens[WRAP_CHUNKS];
+    int rows = 0; u32 rawLen = 0, next = t->pt.total, dl = 0;
+    line_wrap_load(t, lineStart, line, disp, starts, lens, &rows, &rawLen, &next, &dl);
     u32 rawOff = caret > lineStart ? caret - lineStart : 0;
     if (rawOff > rawLen) rawOff = rawLen;
-    row += raw_to_vis_col(line, rawLen, rawOff) / (u32)wrap_max_cols();
-    while (row >= (u32)vis) {
-        u32 o2 = 0, b2 = 0, nx = 0;
-        pt_next_line(&t->pt, t->topOffset, line, 2040, &o2, &b2, &nx);
-        u32 rl = b2;
-        if (rl > 0 && o2 > 0 && line[o2 - 1] == '\r') rl--;
-        if (rl > o2) rl = o2;
-        u32 rows = wrap_rows_for_raw(line, rl);
-        if (nx <= t->topOffset || nx > t->pt.total) break;
-        t->topOffset = nx;
-        row = row > rows ? row - rows : 0;
+    u32 visCol = raw_to_vis_col(line, rawLen, rawOff);
+    int caretChunk = wrap_chunk_for_col(visCol, starts, lens, rows);
+    int vis = count_visible_lines();
+    if (vis < 1) vis = 1;
+    u32 row = 0;
+    if (t->topOffset == lineStart) {
+        u32 topRows = line_wrap_rows_at(t, lineStart, 0);
+        if (topRows == 0) topRows = 1;
+        if (t->topWrapRow >= topRows) t->topWrapRow = topRows - 1;
+        if ((u32)caretChunk < t->topWrapRow) t->topWrapRow = (u32)caretChunk;
+        row = (u32)caretChunk - t->topWrapRow;
+    } else {
+        u32 nx = 0;
+        u32 topRows = line_wrap_rows_at(t, t->topOffset, &nx);
+        if (topRows == 0) topRows = 1;
+        if (t->topWrapRow >= topRows) t->topWrapRow = topRows - 1;
+        row = topRows - t->topWrapRow;
+        u32 cur = nx;
+        int guard = 0;
+        while (cur < lineStart && guard++ < 100000) {
+            u32 n2 = 0;
+            u32 r = line_wrap_rows_at(t, cur, &n2);
+            row += r;
+            if (n2 <= cur || n2 > t->pt.total) break;
+            cur = n2;
+        }
+        if (cur != lineStart) {
+            t->topOffset = lineStart;
+            t->topWrapRow = 0;
+            row = (u32)caretChunk;
+        } else {
+            row += (u32)caretChunk;
+        }
+    }
+    if (row >= (u32)vis) {
+        while (row >= (u32)vis && t->topOffset != lineStart) {
+            u32 nx = 0;
+            u32 r = line_wrap_rows_at(t, t->topOffset, &nx);
+            if (r == 0) r = 1;
+            if (t->topWrapRow >= r) t->topWrapRow = r - 1;
+            u32 rem = r - t->topWrapRow;
+            if (nx <= t->topOffset || nx > t->pt.total) break;
+            t->topOffset = nx;
+            t->topWrapRow = 0;
+            row = row > rem ? row - rem : 0;
+            if (nx > lineStart) break;
+        }
+        if (row >= (u32)vis && t->topOffset == lineStart) {
+            t->topWrapRow += row - (u32)vis + 1;
+            u32 topRows = line_wrap_rows_at(t, t->topOffset, 0);
+            if (topRows == 0) topRows = 1;
+            if (t->topWrapRow >= topRows) t->topWrapRow = topRows - 1;
+        }
     }
 }
 
@@ -2647,16 +2710,16 @@ static void render_frame(void) {
         u32 selA = t->anchor, selC = t->caret;
         u32 selS = selA < selC ? selA : selC;
         u32 selE = selA < selC ? selC : selA;
-        u8 line[2048];
-        int maxLines = count_visible_lines() + 1;
+        static u8 line[LINE_BUF];
+        int yLimit = g_editorTop + S(16) - 1 + count_visible_lines() * g_lineH;
         int guard = 0;
-        while (y <= g_editorBottom && guard++ < 100000) {
+        while (y < yLimit && guard++ < 100000) {
             u32 outLen = 0, lineBytes = 0, next = t->pt.total;
-            pt_next_line(&t->pt, lineStart, line, 2040, &outLen, &lineBytes, &next);
+            pt_next_line(&t->pt, lineStart, line, LINE_BUF - 8, &outLen, &lineBytes, &next);
             u32 lineEnd = lineStart + lineBytes;
             u32 rawLen = outLen;
             if (rawLen > 0 && line[rawLen - 1] == '\r') rawLen--;
-            u8 disp[2048];
+            static u8 disp[LINE_BUF];
             u32 dl = 0;
             u32 col = 0;
             for (u32 i = 0; i < rawLen && dl + 8 < sizeof(disp); i++) {
@@ -2667,8 +2730,11 @@ static void render_frame(void) {
                 } else { disp[dl++] = ch; col++; }
             }
             if (g_wordWrap) {
-                u32 starts[256], lens[256];
-                int rows = wrap_chunks_disp(disp, dl, starts, lens, 256);
+                static u32 starts[WRAP_CHUNKS], lens[WRAP_CHUNKS];
+                int rows = wrap_chunks_disp(disp, dl, starts, lens, WRAP_CHUNKS);
+                int firstRow = (lineStart == t->topOffset) ? (int)t->topWrapRow : 0;
+                if (firstRow >= rows) firstRow = rows - 1;
+                if (firstRow < 0) firstRow = 0;
                 int hasCaret = (t->caret >= lineStart && t->caret <= lineStart + rawLen);
                 u32 caretVisCol = 0;
                 if (hasCaret) {
@@ -2682,7 +2748,7 @@ static void render_frame(void) {
                         if (caretVisCol >= starts[r] && caretVisCol <= starts[r] + lens[r]) caretChunk = r;
                     }
                 }
-                for (int r = 0; r < rows && y <= g_editorBottom; r++) {
+                for (int r = firstRow; r < rows && y < yLimit; r++) {
                     u32 start = starts[r];
                     u32 clen = lens[r];
                     u32 bg = cEditor;
@@ -2918,29 +2984,10 @@ static u32 pt_byte_at(Tab* t, u32 pos) {
     u8 b = 0; pt_copy(&t->pt, pos, 1, &b); return b;
 }
 
-static void line_wrap_load(Tab* t, u32 lineStart, u8* line, u8* disp, u32* starts, u32* lens,
-                           int* rows, u32* rawLen, u32* nextOut, u32* dlOut) {
-    u32 outLen = 0, lineBytes = 0, next = t->pt.total;
-    pt_next_line(&t->pt, lineStart, line, 2040, &outLen, &lineBytes, &next);
-    u32 rl = outLen;
-    if (rl > 0 && line[rl - 1] == '\r') rl--;
-    u32 dl = expand_line_disp(line, rl, disp, 2048);
-    *rawLen = rl;
-    *nextOut = next;
-    *dlOut = dl;
-    *rows = wrap_chunks_disp(disp, dl, starts, lens, 256);
-}
-static int wrap_chunk_for_col(u32 visCol, const u32* starts, const u32* lens, int rows) {
-    for (int r = 0; r < rows; r++) {
-        u32 s = starts[r], e = s + lens[r];
-        if (visCol >= s && visCol < e) return r;
-    }
-    return rows > 0 ? rows - 1 : 0;
-}
 static void move_line_visual(Tab* t, int dir, int extend) {
     u32 lineStart = pt_line_start(&t->pt, t->caret);
-    u8 line[2048], disp[2048];
-    u32 starts[256], lens[256];
+    static u8 line[LINE_BUF], disp[LINE_BUF];
+    static u32 starts[WRAP_CHUNKS], lens[WRAP_CHUNKS];
     int rows = 0; u32 rawLen = 0, next = t->pt.total, dl = 0;
     line_wrap_load(t, lineStart, line, disp, starts, lens, &rows, &rawLen, &next, &dl);
     u32 rawOff = t->caret > lineStart ? t->caret - lineStart : 0;
@@ -2984,8 +3031,8 @@ static void move_line_visual(Tab* t, int dir, int extend) {
 }
 static void home_end_visual(Tab* t, int toEnd, int extend) {
     u32 lineStart = pt_line_start(&t->pt, t->caret);
-    u8 line[2048], disp[2048];
-    u32 starts[256], lens[256];
+    static u8 line[LINE_BUF], disp[LINE_BUF];
+    static u32 starts[WRAP_CHUNKS], lens[WRAP_CHUNKS];
     int rows = 0; u32 rawLen = 0, next = t->pt.total, dl = 0;
     line_wrap_load(t, lineStart, line, disp, starts, lens, &rows, &rawLen, &next, &dl);
     u32 rawOff = t->caret > lineStart ? t->caret - lineStart : 0;
@@ -2997,6 +3044,11 @@ static void home_end_visual(Tab* t, int toEnd, int extend) {
     set_caret(t, lineStart + ro, extend);
 }
 
+static void move_page(Tab* t, int dir, int extend) {
+    int vis = count_visible_lines();
+    if (vis < 2) vis = 2;
+    for (int i = 0; i < vis; i++) move_line(t, dir, extend);
+}
 static void move_line(Tab* t, int dir, int extend) {
     if (g_wordWrap) { move_line_visual(t, dir, extend); return; }
     u32 lineStart = pt_line_start(&t->pt, t->caret);
@@ -3253,6 +3305,30 @@ static void find_enter_key(void) {
 static void wheel_scroll(int deltaLines) {
     Tab* t = &g_tabs[g_active];
     if (!t->loaded) return;
+    if (g_wordWrap) {
+        if (deltaLines > 0) {
+            for (int i = 0; i < deltaLines; i++) {
+                if (t->topWrapRow > 0) { t->topWrapRow--; continue; }
+                u32 prev = pt_prev_line_start(&t->pt, t->topOffset);
+                if (prev == 0xFFFFFFFFu) break;
+                t->topOffset = prev;
+                u32 rows = line_wrap_rows_at(t, prev, 0);
+                t->topWrapRow = rows > 1 ? rows - 1 : 0;
+            }
+        } else {
+            for (int i = 0; i < -deltaLines; i++) {
+                u32 next = 0;
+                u32 rows = line_wrap_rows_at(t, t->topOffset, &next);
+                if (rows == 0) rows = 1;
+                if (t->topWrapRow + 1 < rows) { t->topWrapRow++; continue; }
+                if (next <= t->topOffset || next >= t->pt.total) break;
+                t->topOffset = next;
+                t->topWrapRow = 0;
+            }
+        }
+        redraw();
+        return;
+    }
     if (deltaLines > 0) {
         for (int i = 0; i < deltaLines; i++) {
             u32 prev = pt_prev_line_start(&t->pt, t->topOffset);
@@ -3313,29 +3389,34 @@ static u32 editor_pos_from_mouse(int mx, int my) {
         return pos;
     }
     int mc = wrap_max_cols();
-    u8 line[2048];
+    static u8 line[LINE_BUF];
     int guard = 0;
     while (guard++ < 100000) {
         u32 outLen = 0, lineBytes = 0, next = t->pt.total;
-        pt_next_line(&t->pt, lineStart, line, 2040, &outLen, &lineBytes, &next);
+        pt_next_line(&t->pt, lineStart, line, LINE_BUF - 8, &outLen, &lineBytes, &next);
         u32 rawLen = outLen;
         if (rawLen > 0 && line[rawLen - 1] == '\r') rawLen--;
-        u8 disp[2048];
+        static u8 disp[LINE_BUF];
         u32 dl = expand_line_disp(line, rawLen, disp, sizeof(disp));
-        u32 starts[256], lens[256];
-        int rows = wrap_chunks_disp(disp, dl, starts, lens, 256);
+        static u32 starts[WRAP_CHUNKS], lens[WRAP_CHUNKS];
+        int rows = wrap_chunks_disp(disp, dl, starts, lens, WRAP_CHUNKS);
         (void)mc;
-        if (row < rows) {
+        int firstRow = (lineStart == t->topOffset) ? (int)t->topWrapRow : 0;
+        if (firstRow >= rows) firstRow = rows - 1;
+        if (firstRow < 0) firstRow = 0;
+        int avail = rows - firstRow;
+        if (row < avail) {
+            int r = firstRow + row;
             int xcol = (mx - padL) / g_cw;
             if (xcol < 0) xcol = 0;
-            if ((u32)xcol > lens[row]) xcol = (int)lens[row];
-            u32 visCol = starts[row] + (u32)xcol;
+            if ((u32)xcol > lens[r]) xcol = (int)lens[r];
+            u32 visCol = starts[r] + (u32)xcol;
             u32 ro = vis_col_to_raw(line, rawLen, visCol);
             u32 pos = lineStart + ro;
             if (pos > lineStart + rawLen) pos = lineStart + rawLen;
             return pos;
         }
-        row -= (int)rows;
+        row -= avail;
         if (next >= t->pt.total || next <= lineStart) break;
         lineStart = next;
     }
@@ -3441,7 +3522,7 @@ static void menu_execute(int act) {
     case A_SELALL: t->anchor = 0; t->caret = t->pt.total; ensure_caret_visible_and_redraw(); break;
     case A_FIND: open_find(1); break;
     case A_REPLACE: open_find(2); break;
-    case A_WORDWRAP: g_wordWrap = !g_wordWrap; scroll_to_caret(t); redraw(); break;
+    case A_WORDWRAP: g_wordWrap = !g_wordWrap; t->topWrapRow = 0; scroll_to_caret(t); redraw(); break;
     case A_ZOOM_IN: set_zoom(g_zoom + 10); break;
     case A_ZOOM_OUT: set_zoom(g_zoom - 10); break;
     case A_ZOOM_RESET: set_zoom(100); break;
@@ -3500,6 +3581,7 @@ static void load_active_after_show(void) {
         Tab* t = &g_tabs[g_active];
         load_tab_file(t);
         t->topOffset = 0;
+        t->topWrapRow = 0;
         if (t->caret > t->pt.total) t->caret = t->pt.total;
         if (t->anchor > t->pt.total) t->anchor = t->pt.total;
         update_window_title();
@@ -3900,8 +3982,8 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             set_caret(t, le, shift); return 0;
         }
         case VK_DELETE: delete_forward(t); return 0;
-        case VK_PRIOR: wheel_scroll(-count_visible_lines()); return 0;
-        case VK_NEXT: wheel_scroll(count_visible_lines()); return 0;
+        case VK_PRIOR: move_page(t, -1, shift); return 0;
+        case VK_NEXT: move_page(t, 1, shift); return 0;
         }
         return 0;
     }
