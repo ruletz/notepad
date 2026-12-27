@@ -17,15 +17,17 @@ Smallest/fastest standalone Win32 Notepad replacement.
   page keys, mouse wheel, Ctrl+wheel/Ctrl+± zoom, status bar (Ln/Col/chars/encoding/EOL/zoom),
   dirty title, Find/Replace bar (`Ctrl+F`, `Ctrl+H`, `F3`, `Shift+F3`, match-case toggle,
   Replace/Replace All), and a minimal lazy session file.
-- **Menus:** clickable dark dropdown menus for File, Edit, View, H1/Headings, Lists and More,
+- **Menus:** clickable dark dropdown menus for Ficheiro, Editar, Ver, H1/Títulos, Listas and More,
   with standard Windows shortcuts, hover highlight and Escape/outside-click dismissal.
-- **Save warning panel:** compact dark Windows 11-style ContentDialog overlay (dimmed background,
-  rounded panel, wrapped English prompt, `Save` accent button, `Don't save`, `Cancel`;
-  mouse hover/click and Enter/Esc support) replaces native MessageBox.
+- **Save warning panel:** full-size dark Windows 11-style ContentDialog overlay (505×257 DIP,
+  dimmed background, slightly rounded bordered panel, wrapped Portuguese prompt, `Guardar`
+  accent button, `Não guardar`, `Cancelar`; AA corners, mouse hover/click and Enter/Esc support).
 - **Parity + icon:** embedded Notepad icon resource (window/taskbar/title strip), custom
   798x784 extended dark frame, rounded active tab, scroll arrows, add-tab, caption buttons
-  with resizing/snap support, English menu/toolbar (File/Edit/View/H1/list/B/I/...),
-  calibrated editor padding/line metrics and status bar separators/items at 125% DPI.
+  with resizing/snap support (small rounded DWM corners + border), darker chrome
+  (`#202020` title strip, `#272727` menu/editor/status), Portuguese menu/toolbar
+  (Ficheiro/Editar/Ver/H1/list/B/I/...), calibrated editor padding/line metrics and status bar
+  separators/items (`Texto simples`, `carateres`) at 125% DPI.
 
 Build: `cmd /c native-notepad\build.bat` → `native-notepad\notepad.exe` (~64 KB).
 

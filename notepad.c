@@ -649,6 +649,7 @@ typedef struct Tab {
     HANDLE fileHandle;
     int loaded;
     int dirty;
+    int formatted;
     int missing;
     int hasBom;
     u32 caret;
@@ -693,7 +694,7 @@ static void close_find(void);
 static void find_step(int dir);
 static void find_enter_key(void);
 static void set_title_basename(Tab* t) {
-    if (!t->path[0]) { wcopy(t->title, L"Untitled", TITLE_CAP); return; }
+    if (!t->path[0]) { wcopy(t->title, L"Sem título", TITLE_CAP); return; }
     const wchar_t* base = t->path;
     for (const wchar_t* p = t->path; *p; p++) if (*p == L'\\' || *p == L'/') base = p + 1;
     wcopy(t->title, base, TITLE_CAP);
@@ -720,7 +721,7 @@ static void tab_init_blank(Tab* t) {
     t->loaded = 1;
     t->enc = 5;
     t->newline = 1;
-    wcopy(t->title, L"Untitled", TITLE_CAP);
+    wcopy(t->title, L"Sem título", TITLE_CAP);
     pt_init(&t->pt, 0, 0);
 }
 
@@ -804,7 +805,7 @@ static void update_window_title(void) {
     int i = 0;
     if (t->dirty) { buf[i++] = L'*'; }
     for (const wchar_t* p = t->title; *p && i < TITLE_CAP; p++) buf[i++] = *p;
-    const wchar_t* suffix = L" - Notepad";
+    const wchar_t* suffix = L" - Bloco de notas";
     for (const wchar_t* p = suffix; *p && i < (int)(TITLE_CAP + 30); p++) buf[i++] = *p;
     buf[i] = 0;
     SetWindowTextW(g_hwnd, buf);
@@ -901,6 +902,7 @@ typedef struct Gfx {
     HFONT ui14semi;
     HFONT ui14italic;
     HFONT ui16semi;
+    HFONT ui16;
     HFONT ui18semi;
     HFONT ui20semi;
     HFONT ui12bold;
@@ -964,6 +966,7 @@ static void gfx_init(void) {
     gfx.ui14semi = CreateFontW(h14, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI Variable Text Semibold");
     gfx.ui14italic = CreateFontW(h14, 0, 0, 0, FW_NORMAL, 1, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI Variable Text");
     gfx.ui16semi = CreateFontW(-MulDiv(16, g_dpi, 96), 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI Variable Text Semibold");
+    gfx.ui16 = CreateFontW(-MulDiv(16, g_dpi, 96), 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI Variable Text");
     gfx.ui18semi = CreateFontW(-MulDiv(18, g_dpi, 96), 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI Variable Text Semibold");
     gfx.ui20semi = CreateFontW(-MulDiv(20, g_dpi, 96), 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI Variable Text Semibold");
     gfx.ui12bold = CreateFontW(h12, 0, 0, 0, FW_BOLD, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI Variable Text");
@@ -1563,43 +1566,43 @@ typedef struct MenuItemDef {
 } MenuItemDef;
 
 static const MenuItemDef menuFileItems[] = {
-    { L"New tab", L"Ctrl+N", A_NEW },
-    { L"Open...", L"Ctrl+O", A_OPEN },
-    { L"Save", L"Ctrl+S", A_SAVE },
-    { L"Save as...", L"Ctrl+Shift+S", A_SAVEAS },
-    { L"Close tab", L"Ctrl+W", A_CLOSE },
-    { L"Exit", L"Alt+F4", A_EXIT },
+    { L"Novo separador", L"Ctrl+N", A_NEW },
+    { L"Abrir...", L"Ctrl+O", A_OPEN },
+    { L"Guardar", L"Ctrl+S", A_SAVE },
+    { L"Guardar como...", L"Ctrl+Shift+S", A_SAVEAS },
+    { L"Fechar separador", L"Ctrl+W", A_CLOSE },
+    { L"Sair", L"Alt+F4", A_EXIT },
 };
 static const MenuItemDef menuEditItems[] = {
-    { L"Undo", L"Ctrl+Z", A_UNDO },
-    { L"Redo", L"Ctrl+Y", A_REDO },
-    { L"Cut", L"Ctrl+X", A_CUT },
-    { L"Copy", L"Ctrl+C", A_COPY },
-    { L"Paste", L"Ctrl+V", A_PASTE },
-    { L"Select all", L"Ctrl+A", A_SELALL },
-    { L"Find...", L"Ctrl+F", A_FIND },
-    { L"Replace...", L"Ctrl+H", A_REPLACE },
+    { L"Anular", L"Ctrl+Z", A_UNDO },
+    { L"Repetir", L"Ctrl+Y", A_REDO },
+    { L"Cortar", L"Ctrl+X", A_CUT },
+    { L"Copiar", L"Ctrl+C", A_COPY },
+    { L"Colar", L"Ctrl+V", A_PASTE },
+    { L"Selecionar tudo", L"Ctrl+A", A_SELALL },
+    { L"Localizar...", L"Ctrl+F", A_FIND },
+    { L"Substituir...", L"Ctrl+H", A_REPLACE },
 };
 static const MenuItemDef menuViewItems[] = {
-    { L"Zoom in", L"Ctrl++", A_ZOOM_IN },
-    { L"Zoom out", L"Ctrl+-", A_ZOOM_OUT },
-    { L"Reset zoom", L"Ctrl+0", A_ZOOM_RESET },
+    { L"Aumentar zoom", L"Ctrl++", A_ZOOM_IN },
+    { L"Reduzir zoom", L"Ctrl+-", A_ZOOM_OUT },
+    { L"Restaurar zoom", L"Ctrl+0", A_ZOOM_RESET },
 };
 static const MenuItemDef menuH1Items[] = {
-    { L"Heading 1", 0, A_H1 },
-    { L"Heading 2", 0, A_H2 },
-    { L"Heading 3", 0, A_H3 },
-    { L"Normal text", 0, A_H0 },
+    { L"Título 1", 0, A_H1 },
+    { L"Título 2", 0, A_H2 },
+    { L"Título 3", 0, A_H3 },
+    { L"Texto normal", 0, A_H0 },
 };
 static const MenuItemDef menuListItems[] = {
-    { L"Bulleted list", 0, A_BULLET },
-    { L"Numbered list", 0, A_NUM },
+    { L"Lista com marcas", 0, A_BULLET },
+    { L"Lista numerada", 0, A_NUM },
 };
 static const MenuItemDef menuMoreItems[] = {
-    { L"Select all", L"Ctrl+A", A_SELALL },
-    { L"Zoom in", L"Ctrl++", A_ZOOM_IN },
-    { L"Zoom out", L"Ctrl+-", A_ZOOM_OUT },
-    { L"Reset zoom", L"Ctrl+0", A_ZOOM_RESET },
+    { L"Selecionar tudo", L"Ctrl+A", A_SELALL },
+    { L"Aumentar zoom", L"Ctrl++", A_ZOOM_IN },
+    { L"Reduzir zoom", L"Ctrl+-", A_ZOOM_OUT },
+    { L"Restaurar zoom", L"Ctrl+0", A_ZOOM_RESET },
 };
 
 static const MenuItemDef* menu_items(int id, int* count) {
@@ -1617,8 +1620,8 @@ static const MenuItemDef* menu_items(int id, int* count) {
 static int menu_anchor_x_dip10(int id) {
     switch (id) {
     case M_FILE: return 40;
-    case M_EDIT: return 488;
-    case M_VIEW: return 928;
+    case M_EDIT: return 808;
+    case M_VIEW: return 1448;
     case M_H1: return 2184;
     case M_LIST: return 2752;
     case M_MORE: return 3960;
@@ -1828,7 +1831,7 @@ static void draw_menu_popup(void) {
     menu_popup_rect(g_menuOpen, &x, &y, &w, &h);
     int b = S10(8);
     fill_rect(x - b, y - b, w + 2 * b, h + 2 * b, PX(0x3D, 0x3D, 0x3D));
-    fill_rect(x, y, w, h, PX(0x2C, 0x2C, 0x2C));
+    fill_rect(x, y, w, h, PX(0x27, 0x27, 0x27));
     int count = 0;
     const MenuItemDef* items = menu_items(g_menuOpen, &count);
     int pad = S(4), rowH = S(30);
@@ -1845,47 +1848,78 @@ static void draw_menu_popup(void) {
 }
 
 static void fill_round_rect(int x, int y, int w, int h, int r, u32 col) {
+    if (r < 0) r = 0;
     if (r * 2 > w) r = w / 2;
     if (r * 2 > h) r = h / 2;
-    for (int j = 0; j < h; j++) {
-        int inset = 0;
-        if (j < r) {
-            int dy = r - j;
-            inset = r - isqrt_small(r * r - dy * dy);
-        } else if (j >= h - r) {
-            int dy = j - (h - r) + 1;
-            if (dy > r) dy = r;
-            inset = r - isqrt_small(r * r - dy * dy);
+    int x0 = x * 8, y0 = y * 8, x1 = (x + w) * 8, y1 = (y + h) * 8;
+    int r8 = r * 8, r2 = r8 * r8;
+    for (int py = y - 1; py <= y + h; py++) {
+        for (int px = x - 1; px <= x + w; px++) {
+            int cnt = 0;
+            for (int sy = 0; sy < 4; sy++) {
+                int qy = py * 8 + sy * 2 + 1;
+                if (qy < y0 || qy >= y1) continue;
+                for (int sx = 0; sx < 4; sx++) {
+                    int qx = px * 8 + sx * 2 + 1;
+                    if (qx < x0 || qx >= x1) continue;
+                    int dx = 0, dy = 0;
+                    if (qx < x0 + r8) dx = x0 + r8 - qx;
+                    else if (qx >= x1 - r8) dx = qx - (x1 - r8);
+                    if (qy < y0 + r8) dy = y0 + r8 - qy;
+                    else if (qy >= y1 - r8) dy = qy - (y1 - r8);
+                    if (dx * dx + dy * dy <= r2) cnt++;
+                }
+            }
+            if (cnt) aa_pixel(px, py, col, (u32)(cnt * 255 / 16));
         }
-        fill_rect(x + inset, y + j, w - 2 * inset, 1, col);
     }
 }
 
-static const wchar_t* dlg_btn_labels[3] = { L"Save", L"Don't save", L"Cancel" };
+static void aa_round_top(int x, int y, int w, int h, int r, u32 col) {
+    if (r <= 0) { fill_rect(x, y, w, h, col); return; }
+    if (r * 2 > w) r = w / 2;
+    if (r > h) r = h;
+    int x0 = x * 8, y0 = y * 8, x1 = (x + w) * 8, r8 = r * 8, r2 = r8 * r8;
+    for (int py = y; py < y + h; py++) {
+        for (int px = x - 1; px <= x + w; px++) {
+            int cnt = 0;
+            for (int sy = 0; sy < 4; sy++) {
+                int qy = py * 8 + sy * 2 + 1;
+                if (qy < y0) continue;
+                for (int sx = 0; sx < 4; sx++) {
+                    int qx = px * 8 + sx * 2 + 1;
+                    if (qx < x0 || qx >= x1) continue;
+                    int dx = 0, dy = 0;
+                    if (qx < x0 + r8) dx = x0 + r8 - qx;
+                    else if (qx >= x1 - r8) dx = qx - (x1 - r8);
+                    if (qy < y0 + r8) dy = y0 + r8 - qy;
+                    if (dx * dx + dy * dy <= r2) cnt++;
+                }
+            }
+            if (cnt) aa_pixel(px, py, col, (u32)(cnt * 255 / 16));
+        }
+    }
+}
+
+static const wchar_t* dlg_btn_labels[3] = { L"Guardar", L"Não guardar", L"Cancelar" };
 
 static void dialog_rects(int* ox, int* oy, int* ow, int* oh, int bx[3], int bw[3], int* by, int* bh) {
-    int w = S(300);
-    if (w > g_contentW - S(24)) w = g_contentW - S(24);
-    if (w < S(220)) w = S(220);
-    int h = S(140);
-    if (h > g_contentH - S(24)) h = g_contentH - S(24);
+    int w = S10(5048);
+    if (w > g_contentW - S(16)) w = g_contentW - S(16);
+    int h = S10(2570);
+    if (h > g_contentH - S(16)) h = g_contentH - S(16);
     int x = g_ox + (g_contentW - w) / 2;
     int y = (g_contentH - h) / 2;
     *ox = x; *oy = y; *ow = w; *oh = h;
-    int pad = S(18), gap = S(6);
-    int btnH = S(28);
-    *by = y + h - pad - btnH;
-    *bh = btnH;
+    int padX = S(26), gap = S(6), btnH = S(36);
+    int innerW = w - 2 * padX - 2 * gap;
+    int bwEach = innerW / 3;
     for (int i = 0; i < 3; i++) {
-        int tw = text_width_w(gfx.ui12, dlg_btn_labels[i], (int)wlen(dlg_btn_labels[i]));
-        bw[i] = tw + S(20);
-        if (bw[i] < S(56)) bw[i] = S(56);
+        bw[i] = bwEach;
+        bx[i] = x + padX + i * (bwEach + gap);
     }
-    int cur = x + w - pad;
-    for (int i = 2; i >= 0; i--) {
-        bx[i] = cur - bw[i];
-        cur = bx[i] - gap;
-    }
+    *by = y + h - S(38) - btnH;
+    *bh = btnH;
 }
 
 static int dialog_hit_button(int mx, int my) {
@@ -1951,21 +1985,21 @@ static void draw_dialog(void) {
     }
     int x, y, w, h, bx[3], bw[3], by, bh;
     dialog_rects(&x, &y, &w, &h, bx, bw, &by, &bh);
-    int rad = S(8);
+    int rad = S10(50);
     fill_round_rect(x - 1, y - 1, w + 2, h + 2, rad + 1, PX(0x3D, 0x3D, 0x3D));
-    fill_round_rect(x, y, w, h, rad, PX(0x2C, 0x2C, 0x2C));
-    int pad = S(18);
-    gdi_text(gfx.ui16semi, x + pad, y + pad - S(1), L"Save changes", PX(0xFF, 0xFF, 0xFF), x, y, x + w, y + h);
-    wchar_t msg[TITLE_CAP + 100]; int mn = 0;
-    wappend(msg, &mn, L"Do you want to save changes to ");
-    for (const wchar_t* q = g_dlgName; *q && mn < TITLE_CAP + 80; q++) msg[mn++] = *q;
+    fill_round_rect(x, y, w, h, rad, PX(0x27, 0x27, 0x27));
+    int padX = S(26);
+    gdi_text(gfx.ui20semi, x + padX, y + S(27), L"Bloco de notas", PX(0xFF, 0xFF, 0xFF), x, y, x + w, y + h);
+    wchar_t msg[TITLE_CAP + 160]; int mn = 0;
+    wappend(msg, &mn, L"Pretende guardar as alterações efetuadas em ");
+    for (const wchar_t* q = g_dlgName; *q && mn < TITLE_CAP + 130; q++) msg[mn++] = *q;
     msg[mn++] = L'?'; msg[mn] = 0;
     wchar_t lines[4][TITLE_CAP + 80];
-    int nl = dialog_wrap(gfx.ui12, msg, w - 2 * pad, lines, 4);
-    int lineH = S(17);
-    int my = y + pad + S(24);
+    int nl = dialog_wrap(gfx.ui14, msg, w - padX - S(20), lines, 4);
+    int lineH = S(22);
+    int my = y + S(79);
     for (int i = 0; i < nl; i++) {
-        gdi_text(gfx.ui12, x + pad, my, lines[i], PX(0xE1, 0xE1, 0xE1), x, y, x + w, y + h);
+        gdi_text(gfx.ui14, x + padX, my, lines[i], PX(0xF0, 0xF0, 0xF0), x, y, x + w, y + h);
         my += lineH;
     }
     for (int i = 0; i < 3; i++) {
@@ -1975,9 +2009,9 @@ static void draw_dialog(void) {
             bg = (i == 0) ? PX(0x7C, 0xD6, 0xFF) : PX(0x3D, 0x3D, 0x3D);
         }
         fill_round_rect(bx[i], by, bw[i], bh, S(4), bg);
-        int tw = text_width_w(gfx.ui12, dlg_btn_labels[i], (int)wlen(dlg_btn_labels[i]));
+        int tw = text_width_w(gfx.ui16, dlg_btn_labels[i], (int)wlen(dlg_btn_labels[i]));
         int tx = bx[i] + (bw[i] - tw) / 2;
-        gdi_text(gfx.ui12, tx, by + S(5), dlg_btn_labels[i], fg, bx[i], by, bx[i] + bw[i], by + bh);
+        gdi_text(gfx.ui16, tx, by + S(8), dlg_btn_labels[i], fg, bx[i], by, bx[i] + bw[i], by + bh);
     }
 }
 
@@ -2069,7 +2103,7 @@ static int find_hit_control(int mx, int my) {
 static void draw_findbar(void) {
     if (g_findMode == 0) return;
     FindLayout fl; find_layout(&fl);
-    fill_rect(fl.barX, fl.barY, fl.barW, fl.barH, PX(0x2C, 0x2C, 0x2C));
+    fill_rect(fl.barX, fl.barY, fl.barW, fl.barH, PX(0x27, 0x27, 0x27));
     fill_rect(fl.barX, fl.barY + fl.barH - 1, fl.barW, 1, PX(0x20, 0x20, 0x20));
     /* inputs */
     for (int f = 0; f < (g_findMode == 2 ? 2 : 1); f++) {
@@ -2147,7 +2181,7 @@ static void render_frame(void) {
     if (!gfx.bits) return;
     int W = g_width, H = g_height, ox = g_ox;
     u32 cBg = PX(0x20, 0x20, 0x20);
-    u32 cBar = PX(0x2C, 0x2C, 0x2C);
+    u32 cBar = PX(0x27, 0x27, 0x27);
     u32 cEditor = PX(0x27, 0x27, 0x27);
     u32 cText = PX(0xFF, 0xFF, 0xFF);
     u32 cSoft = PX(0xE1, 0xE1, 0xE1);
@@ -2180,7 +2214,7 @@ static void render_frame(void) {
             if (bx < vpL) { bw -= (vpL - bx); bx = vpL; }
             if (bx + bw > vpR) bw = vpR - bx;
             int top = S10(112);
-            fill_round_top(bx, top, bw, g_titleH - top, S10(48), cBar);
+            aa_round_top(bx, top, bw, g_titleH - top, S10(48), cBar);
         } else {
             if (i + 1 < g_tabCount && i + 1 != g_active && i != g_active) {
                 int sepX = cx + tabW;
@@ -2195,7 +2229,7 @@ static void render_frame(void) {
         u32 fg = active ? cText : cInactive;
         int tx = cx + S10(96);
         int clipL = vpL, clipR = vpR;
-        int titleW = active ? (t->dirty ? S10(336) : (tabW - S10(96) - S10(24))) : S10(656);
+        int titleW = active ? (t->dirty ? S10(336) : (tabW - S10(96) - S(16))) : S10(656);
         if (titleW < 8) titleW = 8;
         /* ellipsize cleanly instead of slicing a glyph */
         if (text_width_w(f, tbuf, tl) > titleW) {
@@ -2209,6 +2243,11 @@ static void render_frame(void) {
         gdi_text_w(f, tx, tabTextY, tbuf, tl, fg, clipL, 0, clipR, g_titleH);
         if (active && t->dirty) {
             aa_circle(cx + S10(600), S10(258), 3, PX(0x9F, 0x9F, 0x9F));
+        } else if (active) {
+            int xcx = cx + tabW - S(18);
+            int xcy = S10(258);
+            aa_line(xcx - S(4), xcy - S(4), xcx + S(4), xcy + S(4), 2, cInactive);
+            aa_line(xcx + S(4), xcy - S(4), xcx - S(4), xcy + S(4), 2, cInactive);
         }
     }
     if (overflow) {
@@ -2242,9 +2281,9 @@ static void render_frame(void) {
 
     /* menu bar */
     int menuYText = g_menuY + S(9) - 2;
-    gdi_text(gfx.ui14, ox + S10(144), menuYText, L"File", cSoft, ox, g_menuY, ox + g_contentW, g_editorTop);
-    gdi_text(gfx.ui14, ox + S10(592), menuYText, L"Edit", cSoft, ox, g_menuY, ox + g_contentW, g_editorTop);
-    gdi_text(gfx.ui14, ox + S10(1032), menuYText, L"View", cSoft, ox, g_menuY, ox + g_contentW, g_editorTop);
+    gdi_text(gfx.ui14, ox + S10(144), menuYText, L"Ficheiro", cSoft, ox, g_menuY, ox + g_contentW, g_editorTop);
+    gdi_text(gfx.ui14, ox + S10(912), menuYText, L"Editar", cSoft, ox, g_menuY, ox + g_contentW, g_editorTop);
+    gdi_text(gfx.ui14, ox + S10(1552), menuYText, L"Ver", cSoft, ox, g_menuY, ox + g_contentW, g_editorTop);
     gdi_text(gfx.ui14semi, ox + S10(2288) - 1, menuYText - S(3) + 1, L"H1", cSoft, ox, g_menuY, ox + g_contentW, g_editorTop);
     draw_chevron_down(ox + 317, 68, 11, 5, cSoft);
     /* list icon (antialiased) */
@@ -2332,10 +2371,10 @@ static void render_frame(void) {
         wappend(sbuf, &bn, L"Ln "); wappend_int(sbuf, &bn, line);
         wappend(sbuf, &bn, L", Col "); wappend_int(sbuf, &bn, col);
         gdi_text_w(gfx.ui12, ox + S10(224), stTextY, sbuf, bn, cStatus, ox, stTop, ox + g_contentW, g_editorBottom + g_statusH + 4);
-        bn = 0; wappend_int(sbuf, &bn, (int)chars); wappend(sbuf, &bn, L" characters");
+        bn = 0; wappend_int(sbuf, &bn, (int)chars); wappend(sbuf, &bn, L" carateres");
         gdi_text_w(gfx.ui12, ox + S10(1048), stTextY, sbuf, bn, cStatus, ox, stTop, ox + g_contentW, g_editorBottom + g_statusH + 4);
         gdi_text(gfx.ui12bold, ox + S10(2184), stTextY, L"AA", cStatus, ox, stTop, ox + g_contentW, g_editorBottom + g_statusH + 4);
-        gdi_text(gfx.ui12, ox + S10(2384), stTextY, L"Formatted", cStatus, ox, stTop, ox + g_contentW, g_editorBottom + g_statusH + 4);
+        gdi_text(gfx.ui12, ox + S10(2384), stTextY, t->formatted ? L"Formatado" : L"Texto simples", cStatus, ox, stTop, ox + g_contentW, g_editorBottom + g_statusH + 4);
         wchar_t zbuf[16]; int zn = 0;
         wappend_int(zbuf, &zn, g_zoom); wappend(zbuf, &zn, L"%");
         gdi_text_w(gfx.ui12, ox + S10(3344) + 1, stTextY, zbuf, zn, cStatus, ox, stTop, ox + g_contentW, g_editorBottom + g_statusH + 4);
@@ -2761,6 +2800,7 @@ static void select_word_at_mouse(int mx, int my) {
 }
 
 static void wrap_selection_markers(Tab* t, const char* mark) {
+    t->formatted = 1;
     u32 m = slen(mark);
     u32 a = t->anchor < t->caret ? t->anchor : t->caret;
     u32 c = t->anchor < t->caret ? t->caret : t->anchor;
@@ -2785,6 +2825,7 @@ static void wrap_selection_markers(Tab* t, const char* mark) {
 }
 
 static void apply_line_prefix(Tab* t, const char* prefix, int normal) {
+    t->formatted = 1;
     u32 pos = t->caret > t->pt.total ? t->pt.total : t->caret;
     u32 ls = pt_line_start(&t->pt, pos);
     u8 head[4] = {0,0,0,0};
@@ -2836,9 +2877,9 @@ static void menu_execute(int act) {
 static int menu_bar_hit(int mx, int my) {
     if (my < g_menuY || my > g_menuY + g_menuH) return -1;
     int cx = mx - g_ox;
-    if (cx >= S10(40) && cx < S10(460)) return M_FILE;
-    if (cx >= S10(488) && cx < S10(908)) return M_EDIT;
-    if (cx >= S10(928) && cx < S10(1348)) return M_VIEW;
+    if (cx >= S10(40) && cx < S10(728)) return M_FILE;
+    if (cx >= S10(808) && cx < S10(1368)) return M_EDIT;
+    if (cx >= S10(1448) && cx < S10(1848)) return M_VIEW;
     if (cx >= S10(2184) && cx < S10(2752)) return M_H1;
     if (cx >= S10(2752) && cx < S10(3320)) return M_LIST;
     if (cx >= S10(3960) && cx < S10(4280)) return M_MORE;
@@ -2868,9 +2909,9 @@ static void load_active_after_show(void) {
             BOOL en = TRUE;
             fn(g_hwnd, 20, &en, sizeof(en));
             fn(g_hwnd, 19, &en, sizeof(en));
-            DWORD corner = 1; /* DWMWCP_DONOTROUND - avoid clipped/glitched corners */
+            DWORD corner = 3; /* DWMWCP_ROUNDSMALL */
             fn(g_hwnd, 33, &corner, sizeof(corner));
-            COLORREF borderCol = RGB(0x20, 0x20, 0x20);
+            COLORREF borderCol = RGB(0x3D, 0x3D, 0x3D);
             fn(g_hwnd, 34, &borderCol, sizeof(borderCol));
         }
     }
