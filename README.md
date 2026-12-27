@@ -3,7 +3,8 @@
 Smallest/fastest standalone Win32 Notepad replacement.
 
 - **Language:** no-CRT C (`cl /NODEFAULTLIB`, entry point `entry`, links only `kernel32.lib`,
-  `user32.lib`, `gdi32.lib`; `comdlg32.dll` loaded lazily for Open/Save As).
+  `user32.lib`, `gdi32.lib`; `comdlg32.dll` and `shell32.dll` loaded lazily for Open/Save As
+  and drag-and-drop).
 - **Renderer:** CPU ASCII glyph atlas + `CreateDIBSection` 32-bit backbuffer, single `BitBlt`
   per paint; `ExtTextOutW` fallback for non-ASCII UTF-8.
 - **Text buffer:** B-tree piece tree with SIMD (`SSE2`) lazy newline counting/finding and typing
@@ -16,8 +17,9 @@ Smallest/fastest standalone Win32 Notepad replacement.
 - **Editing:** tabs, new/open/save/save as/close, undo/redo, selection (drag, double-click word,
   Shift+arrows), clipboard copy/cut/paste, bold/italic wrapping, H1/list prefixes, arrows/home/end/
   page keys, mouse wheel, Ctrl+wheel/Ctrl+± zoom, status bar (Ln/Col/chars/encoding/EOL/zoom),
-  dirty title, Find/Replace bar (`Ctrl+F`, `Ctrl+H`, `F3`, `Shift+F3`, match-case toggle,
-  Replace/Replace All), and a minimal lazy session file.
+  dirty title, Find/Replace bar (`Ctrl+F` prefilled from selection, `Ctrl+H`, `F3`, `Shift+F3`,
+  match-case toggle, Portuguese labels/placeholders), drag-and-drop files onto the window,
+  and a minimal lazy session file that also restores word wrap, zoom and per-tab formatting state.
 - **Menus:** clickable dark dropdown menus for Ficheiro, Editar, Ver, H1/Títulos, Listas and More,
   with standard Windows shortcuts, hover highlight and Escape/outside-click dismissal.
 - **Word wrap:** Ver → `Quebra de linha` toggle with checked menu item, word-boundary wrapping,
@@ -32,6 +34,6 @@ Smallest/fastest standalone Win32 Notepad replacement.
   (Ficheiro/Editar/Ver/H1/list/B/I/...), calibrated editor padding/line metrics and status bar
   separators/items (`Texto simples`, `carateres`) at 125% DPI.
 
-Build: `cmd /c native-notepad\build.bat` → `native-notepad\notepad.exe` (~64 KB).
+Build: `cmd /c native-notepad\build.bat` → `native-notepad\notepad.exe` (~75 KB).
 
 Current status: core editor/rendering is working; session/tab polish can be extended later.

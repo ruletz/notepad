@@ -1047,6 +1047,13 @@ static wchar_t g_replaceText[256];
 static int g_findLen = 0;
 static int g_replaceLen = 0;
 static int g_skipFindCtrlChar = 0;
+typedef HANDLE HDROP;
+typedef UINT (WINAPI *PDragQueryFileW)(HDROP, UINT, LPWSTR, UINT);
+typedef VOID (WINAPI *PDragFinish)(HDROP);
+typedef VOID (WINAPI *PDragAcceptFiles)(HWND, BOOL);
+static PDragQueryFileW pDragQueryFileW = 0;
+static PDragFinish pDragFinish = 0;
+static PDragAcceptFiles pDragAcceptFiles = 0;
 
 static u32 blend_pixel(u32 fg, u32 bg, u32 a) {
     if (a == 255) return fg;
@@ -1340,6 +1347,17 @@ typedef BOOL (WINAPI *PGetSaveFileNameW)(LPOPENFILENAMEW);
 static HMODULE g_comdlg = 0;
 static PGetOpenFileNameW pGetOpen = 0;
 static PGetSaveFileNameW pGetSave = 0;
+static void ensure_shell32(void) {
+    if (!pDragAcceptFiles) {
+        HMODULE sh = LoadLibraryW(L"shell32.dll");
+        if (sh) {
+            pDragAcceptFiles = (PDragAcceptFiles)(void*)GetProcAddress(sh, "DragAcceptFiles");
+            pDragQueryFileW = (PDragQueryFileW)(void*)GetProcAddress(sh, "DragQueryFileW");
+            pDragFinish = (PDragFinish)(void*)GetProcAddress(sh, "DragFinish");
+        }
+    }
+}
+
 static void ensure_comdlg(void) {
     if (!g_comdlg) {
         g_comdlg = LoadLibraryW(L"comdlg32.dll");
@@ -1633,6 +1651,7 @@ static void load_session(void) {
         t->enc = enc ? enc : 5;
         t->newline = nl ? nl : 1;
         set_title_basename(t);
+        t->formatted = (flags & 4) ? 1 : 0;
         if (flags & 2 || !t->path[0]) {
             /* untitled: content stored inline */
             tab_set_inline_text(t, data + pos, textBytes, (flags & 1) ? 1 : 0);
@@ -1652,6 +1671,11 @@ static void load_session(void) {
         if (t->anchor > t->pt.total && t->loaded) t->anchor = t->pt.total;
         pos += textBytes;
         g_tabCount++;
+    }
+    if (pos + 8 <= got) {
+        g_wordWrap = rd_u32(data + pos) != 0; pos += 4;
+        u32 zm = rd_u32(data + pos);
+        if (zm >= 50 && zm <= 300) g_zoom = (int)zm;
     }
     xfree(data);
     if (g_tabCount == 0) { tab_init_blank(&g_tabs[0]); g_tabCount = 1; }
@@ -1675,7 +1699,7 @@ static void save_session(void) {
         if (storeText && t->loaded) textBytes = t->pt.total;
         total += 24 + pathBytes + 4 + textBytes;
     }
-    u8* data = (u8*)xalloc(total);
+    u8* data = (u8*)xalloc(total + 8);
     u32 pos = 0;
     memcpy(data + pos, "NPS1", 4); pos += 4;
     wr_u32(data + pos, (u32)g_tabCount); pos += 4;
@@ -1688,7 +1712,7 @@ static void save_session(void) {
     /* header consumed by loader: magic,count,active,left,top,w,h = 28 bytes */
     for (int i = 0; i < g_tabCount; i++) {
         Tab* t = &g_tabs[i];
-        u32 flags = (t->dirty ? 1u : 0u) | ((!t->path[0]) ? 2u : 0u);
+        u32 flags = (t->dirty ? 1u : 0u) | ((!t->path[0]) ? 2u : 0u) | (t->formatted ? 4u : 0u);
         int storeText = t->loaded && ((t->path[0] == 0) || t->dirty);
         u32 textBytes = storeText ? t->pt.total : 0;
         wr_u32(data + pos, flags); pos += 4;
@@ -1705,6 +1729,8 @@ static void save_session(void) {
         if (textBytes) pt_copy(&t->pt, 0, textBytes, data + pos);
         pos += textBytes;
     }
+    wr_u32(data + pos, (u32)g_wordWrap); pos += 4;
+    wr_u32(data + pos, (u32)g_zoom); pos += 4;
     HANDLE h = CreateFileW(spath, GENERIC_WRITE, 0, 0, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, 0);
     if (h != INVALID_HANDLE_VALUE) {
         DWORD w = 0;
@@ -2319,10 +2345,10 @@ typedef struct FindLayout {
 
 static void find_click_label(int id, const wchar_t** out) {
     switch (id) {
-    case FB_FINDNEXT: *out = L"Find Next"; break;
-    case FB_FINDPREV: *out = L"Previous"; break;
-    case FB_REPLACE: *out = L"Replace"; break;
-    case FB_REPLACEALL: *out = L"Replace All"; break;
+    case FB_FINDNEXT: *out = g_findMode == 2 ? L"Seguinte" : L"Localizar seguinte"; break;
+    case FB_FINDPREV: *out = L"Anterior"; break;
+    case FB_REPLACE: *out = L"Substituir"; break;
+    case FB_REPLACEALL: *out = L"Substituir tudo"; break;
     default: *out = L""; break;
     }
 }
@@ -2337,11 +2363,11 @@ static void find_layout(FindLayout* fl) {
     int inH = S(28);
     int y = fl->barY + (fl->barH - inH) / 2;
     int x = fl->barX + pad;
-    int w1 = g_findMode == 2 ? S(150) : S(190);
+    int w1 = g_findMode == 2 ? S(120) : S(190);
     fl->in1[0] = x; fl->in1[1] = y; fl->in1[2] = w1; fl->in1[3] = inH;
     x += w1 + gap;
     if (g_findMode == 2) {
-        int w2 = S(130);
+        int w2 = S(110);
         fl->in2[0] = x; fl->in2[1] = y; fl->in2[2] = w2; fl->in2[3] = inH;
         x += w2 + gap;
     }
@@ -2405,7 +2431,7 @@ static void draw_findbar(void) {
         if (len > 0) {
             gdi_text_w(gfx.ui12, tx, ty, txt, len, PX(0xFF, 0xFF, 0xFF), r[0], r[1], r[0] + r[2], r[1] + r[3]);
         } else {
-            gdi_text(gfx.ui12, tx, ty, f == 0 ? L"Find" : L"Replace", PX(0x90, 0x90, 0x90), r[0], r[1], r[0] + r[2], r[1] + r[3]);
+            gdi_text(gfx.ui12, tx, ty, f == 0 ? L"Localizar" : L"Substituir", PX(0x90, 0x90, 0x90), r[0], r[1], r[0] + r[2], r[1] + r[3]);
         }
         if (focused) {
             int tw = text_width_w(gfx.ui12, txt, len);
@@ -2431,13 +2457,12 @@ static void draw_findbar(void) {
     u32 cfg = g_findMatchCase ? PX(0, 0, 0) : PX(0xFF, 0xFF, 0xFF);
     gdi_text(gfx.ui12, fl.check[0] + S(6), fl.check[1] + S(5), L"Aa", cfg, fl.check[0], fl.check[1], fl.check[0] + fl.check[2], fl.check[1] + fl.check[3]);
     /* close X */
-    u32 xbg = g_findHover == 103 ? PX(0x3D, 0x3D, 0x3D) : PX(0x2C, 0x2C, 0x2C);
+    u32 xbg = g_findHover == 103 ? PX(0x3D, 0x3D, 0x3D) : PX(0x27, 0x27, 0x27);
     fill_round_rect(fl.close[0], fl.close[1], fl.close[2], fl.close[3], S(4), xbg);
     int cx = fl.close[0] + fl.close[2] / 2, cy = fl.close[1] + fl.close[3] / 2;
-    for (int d = -S(4); d <= S(4); d++) {
-        fill_rect(cx + d, cy + d, S(2), S(2), PX(0xE1, 0xE1, 0xE1));
-        fill_rect(cx + d, cy - d, S(2), S(2), PX(0xE1, 0xE1, 0xE1));
-    }
+    int xr = S(5);
+    aa_line(cx - xr, cy - xr, cx + xr, cy + xr, S(2), PX(0xE1, 0xE1, 0xE1));
+    aa_line(cx + xr, cy - xr, cx - xr, cy + xr, S(2), PX(0xE1, 0xE1, 0xE1));
 }
 
 static int ask_save_changes_panel(const wchar_t* tabTitle) {
@@ -2897,8 +2922,31 @@ static int bytes_match(const u8* a, const u8* b, u32 n, int matchCase) {
 }
 
 static void open_find(int mode) {
+    if (g_tabCount > 0) {
+        Tab* t = &g_tabs[g_active];
+        if (t->loaded) {
+            u32 a = t->anchor < t->caret ? t->anchor : t->caret;
+            u32 c = t->anchor < t->caret ? t->caret : t->anchor;
+            if (c > a && c - a <= 255) {
+                u8 sb[256];
+                pt_copy(&t->pt, a, c - a, sb);
+                int wc = MultiByteToWideChar(CP_UTF8, 0, (const char*)sb, (int)(c - a), 0, 0);
+                if (wc > 0 && wc <= 255) {
+                    wchar_t tmp[256];
+                    MultiByteToWideChar(CP_UTF8, 0, (const char*)sb, (int)(c - a), tmp, wc);
+                    int ok = 1;
+                    for (int i = 0; i < wc; i++) if (tmp[i] == L'\r' || tmp[i] == L'\n') { ok = 0; break; }
+                    if (ok) {
+                        for (int i = 0; i < wc; i++) g_findText[i] = tmp[i];
+                        g_findText[wc] = 0;
+                        g_findLen = wc;
+                    }
+                }
+            }
+        }
+    }
     g_findMode = mode;
-    if (mode == 1 && g_findFocus > 0) g_findFocus = 0;
+    g_findFocus = 0;
     compute_layout();
     redraw();
 }
@@ -3325,10 +3373,29 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         }
     }
     switch (msg) {
+    case WM_DROPFILES: {
+        HDROP hd = (HDROP)wp;
+        if (pDragQueryFileW && pDragFinish) {
+            UINT n = pDragQueryFileW(hd, 0xFFFFFFFFu, 0, 0);
+            wchar_t dp[PATH_CAP];
+            for (UINT i = 0; i < n; i++) {
+                UINT dl = pDragQueryFileW(hd, i, dp, PATH_CAP);
+                if (!dl || dl >= PATH_CAP) continue;
+                DWORD at = GetFileAttributesW(dp);
+                if (at != INVALID_FILE_ATTRIBUTES && (at & FILE_ATTRIBUTE_DIRECTORY)) continue;
+                open_path_in_tab(dp);
+            }
+            pDragFinish(hd);
+        }
+        return 0;
+    }
     case WM_CREATE:
         g_hwnd = hwnd;
         g_dpi = GetDpiForWindow(hwnd);
+        ensure_shell32();
+        if (pDragAcceptFiles) pDragAcceptFiles(hwnd, TRUE);
         gfx_init();
+        if (g_zoom != 100) rebuild_editor_font();
         {
             HICON ic = (HICON)LoadImageW(g_inst, MAKEINTRESOURCEW(1), IMAGE_ICON, GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON), LR_DEFAULTCOLOR);
             HICON ics = (HICON)LoadImageW(g_inst, MAKEINTRESOURCEW(1), IMAGE_ICON, GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_DEFAULTCOLOR);
