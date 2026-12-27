@@ -9,7 +9,8 @@ Smallest/fastest standalone Win32 Notepad replacement.
 - **Text buffer:** B-tree piece tree with SIMD (`SSE2`) lazy newline counting/finding and typing
   coalescing in the append buffer.
 - **Files:** `ReadFile` under 2 MB, `MapViewOfFile` for large files; newline detection is a
-  lazy 64 KB prefix scan.
+  lazy 64 KB prefix scan. Multi-file Open dialog; encoding detection/preservation for
+  UTF-8, UTF-8 BOM, UTF-16 LE/BE and ANSI with correct status labels and save encoding.
 - **Startup:** `PerMonitorV2` manifest, `GetCommandLineW` custom parser (`-z` skips IFEO
   `notepad.exe` token), window shown before active-file I/O, DWM dark titlebar loaded lazily.
 - **Editing:** tabs, new/open/save/save as/close, undo/redo, selection (drag, double-click word,

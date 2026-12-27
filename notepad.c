@@ -728,7 +728,6 @@ static void tab_init_blank(Tab* t) {
 static void detect_file_props(Tab* t) {
     u32 n = t->pt.origLen;
     const u8* p = t->pt.orig;
-    if (n >= 3 && p[0] == 0xEF && p[1] == 0xBB && p[2] == 0xBF) t->hasBom = 1;
     u32 lim = n < 65536 ? n : 65536;
     u32 i = 0;
     while (i < lim) {
@@ -740,7 +739,68 @@ static void detect_file_props(Tab* t) {
         i++;
     }
     t->newline = 1;
-    t->enc = 5;
+}
+
+static int utf8_valid(const u8* p, u32 n) {
+    u32 i = 0;
+    while (i < n) {
+        u8 c = p[i];
+        if (c < 0x80) { i++; continue; }
+        u32 need;
+        if ((c & 0xE0) == 0xC0) need = 1;
+        else if ((c & 0xF0) == 0xE0) need = 2;
+        else if ((c & 0xF8) == 0xF0) need = 3;
+        else return 0;
+        if (i + need >= n) return 0;
+        for (u32 k = 1; k <= need; k++) if ((p[i + k] & 0xC0) != 0x80) return 0;
+        i += need + 1;
+    }
+    return 1;
+}
+
+static u8* utf16_to_utf8_alloc(const u8* p, u32 bytes, int bigEndian, u32* outLen) {
+    u32 wc = bytes / 2;
+    if (wc == 0) { *outLen = 0; return 0; }
+    wchar_t* tmp = (wchar_t*)xalloc((size_t)wc * sizeof(wchar_t));
+    for (u32 i = 0; i < wc; i++) {
+        if (bigEndian) tmp[i] = (wchar_t)(((u32)p[i * 2] << 8) | p[i * 2 + 1]);
+        else tmp[i] = (wchar_t)(p[i * 2] | ((u32)p[i * 2 + 1] << 8));
+    }
+    int n = WideCharToMultiByte(CP_UTF8, 0, tmp, (int)wc, 0, 0, 0, 0);
+    u8* out = 0;
+    if (n > 0) {
+        out = (u8*)xalloc((size_t)n);
+        WideCharToMultiByte(CP_UTF8, 0, tmp, (int)wc, (char*)out, n, 0, 0);
+    }
+    xfree(tmp);
+    *outLen = n > 0 ? (u32)n : 0;
+    return out;
+}
+
+static u8* ansi_to_utf8_alloc(const u8* p, u32 bytes, u32* outLen) {
+    int wc = MultiByteToWideChar(CP_ACP, 0, (const char*)p, (int)bytes, 0, 0);
+    if (wc <= 0) { *outLen = 0; return 0; }
+    wchar_t* tmp = (wchar_t*)xalloc((size_t)wc * sizeof(wchar_t));
+    MultiByteToWideChar(CP_ACP, 0, (const char*)p, (int)bytes, tmp, wc);
+    int n = WideCharToMultiByte(CP_UTF8, 0, tmp, wc, 0, 0, 0, 0);
+    u8* out = 0;
+    if (n > 0) {
+        out = (u8*)xalloc((size_t)n);
+        WideCharToMultiByte(CP_UTF8, 0, tmp, wc, (char*)out, n, 0, 0);
+    }
+    xfree(tmp);
+    *outLen = n > 0 ? (u32)n : 0;
+    return out;
+}
+
+static const wchar_t* enc_label(u32 enc) {
+    switch (enc) {
+    case 1: return L"ANSI";
+    case 2: return L"UTF-16 LE";
+    case 3: return L"UTF-16 BE";
+    case 4: return L"UTF-8 BOM";
+    default: return L"UTF-8";
+    }
 }
 
 static int load_tab_file(Tab* t) {
@@ -761,11 +821,30 @@ static int load_tab_file(Tab* t) {
         if (map) {
             u8* p = (u8*)MapViewOfFile(map, FILE_MAP_READ, 0, 0, 0);
             if (p) {
+                if (size >= 2 && p[0] == 0xFF && p[1] == 0xFE) {
+                    u32 ul = 0;
+                    u8* u8b = utf16_to_utf8_alloc(p + 2, size - 2, 0, &ul);
+                    UnmapViewOfFile(p); CloseHandle(map); CloseHandle(h);
+                    t->origOwned = u8b; t->enc = 2;
+                    pt_init(&t->pt, u8b, ul);
+                    detect_file_props(t);
+                    return 1;
+                }
+                if (size >= 2 && p[0] == 0xFE && p[1] == 0xFF) {
+                    u32 ul = 0;
+                    u8* u8b = utf16_to_utf8_alloc(p + 2, size - 2, 1, &ul);
+                    UnmapViewOfFile(p); CloseHandle(map); CloseHandle(h);
+                    t->origOwned = u8b; t->enc = 3;
+                    pt_init(&t->pt, u8b, ul);
+                    detect_file_props(t);
+                    return 1;
+                }
                 t->mapHandle = map;
                 t->mapBase = p;
                 t->fileHandle = h;
                 u32 off = 0;
-                if (size >= 3 && p[0] == 0xEF && p[1] == 0xBB && p[2] == 0xBF) { off = 3; t->hasBom = 1; }
+                if (size >= 3 && p[0] == 0xEF && p[1] == 0xBB && p[2] == 0xBF) { off = 3; t->enc = 4; }
+                else t->enc = 5;
                 pt_init(&t->pt, p + off, size - off);
                 detect_file_props(t);
                 return 1;
@@ -777,9 +856,36 @@ static int load_tab_file(Tab* t) {
     DWORD got = 0;
     if (size) ReadFile(h, buf, size, &got, 0);
     CloseHandle(h);
-    t->origOwned = buf;
+    if (got >= 2 && buf[0] == 0xFF && buf[1] == 0xFE) {
+        u32 ul = 0;
+        u8* u8b = utf16_to_utf8_alloc(buf + 2, got - 2, 0, &ul);
+        xfree(buf);
+        t->origOwned = u8b; t->enc = 2;
+        pt_init(&t->pt, u8b, ul);
+        detect_file_props(t);
+        return 1;
+    }
+    if (got >= 2 && buf[0] == 0xFE && buf[1] == 0xFF) {
+        u32 ul = 0;
+        u8* u8b = utf16_to_utf8_alloc(buf + 2, got - 2, 1, &ul);
+        xfree(buf);
+        t->origOwned = u8b; t->enc = 3;
+        pt_init(&t->pt, u8b, ul);
+        detect_file_props(t);
+        return 1;
+    }
     u32 off = 0;
-    if (got >= 3 && buf[0] == 0xEF && buf[1] == 0xBB && buf[2] == 0xBF) { off = 3; t->hasBom = 1; }
+    if (got >= 3 && buf[0] == 0xEF && buf[1] == 0xBB && buf[2] == 0xBF) { off = 3; t->enc = 4; }
+    else if (got && !utf8_valid(buf, got)) {
+        u32 ul = 0;
+        u8* u8b = ansi_to_utf8_alloc(buf, got, &ul);
+        xfree(buf);
+        t->origOwned = u8b; t->enc = 1;
+        pt_init(&t->pt, u8b, ul);
+        detect_file_props(t);
+        return 1;
+    } else t->enc = 5;
+    t->origOwned = buf;
     pt_init(&t->pt, buf + off, got - off);
     detect_file_props(t);
     return 1;
@@ -1244,23 +1350,60 @@ static void ensure_comdlg(void) {
     }
 }
 
+static int write_all(HANDLE h, const void* data, u32 len) {
+    const u8* p = (const u8*)data;
+    while (len) {
+        DWORD chunk = len > 0x40000000u ? 0x40000000u : len;
+        DWORD w = 0;
+        if (!WriteFile(h, p, chunk, &w, 0)) return 0;
+        p += chunk; len -= chunk;
+    }
+    return 1;
+}
+
 static int write_file_all(const wchar_t* path, Tab* t) {
     HANDLE h = CreateFileW(path, GENERIC_WRITE, FILE_SHARE_READ, 0, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, 0);
     if (h == INVALID_HANDLE_VALUE) return 0;
-    if (t->hasBom) { u8 bom[3] = {0xEF, 0xBB, 0xBF}; DWORD w; WriteFile(h, bom, 3, &w, 0); }
-    /* stream pieces through a stack buffer */
     u32 total = t->pt.total;
-    u32 pos = 0;
-    u8 buf[4096];
-    while (pos < total) {
-        u32 chunk = total - pos; if (chunk > sizeof(buf)) chunk = sizeof(buf);
-        pt_copy(&t->pt, pos, chunk, buf);
-        DWORD w = 0;
-        if (!WriteFile(h, buf, chunk, &w, 0)) { CloseHandle(h); return 0; }
-        pos += chunk;
+    u8* utf8 = (u8*)xalloc(total ? total : 1);
+    if (total) pt_copy(&t->pt, 0, total, utf8);
+    int ok = 1;
+    if (t->enc == 2 || t->enc == 3) {
+        int wc = MultiByteToWideChar(CP_UTF8, 0, (char*)utf8, (int)total, 0, 0);
+        wchar_t* ws = (wchar_t*)xalloc((size_t)(wc > 0 ? wc : 1) * 2);
+        if (wc > 0) MultiByteToWideChar(CP_UTF8, 0, (char*)utf8, (int)total, ws, wc);
+        u8 bom[2];
+        if (t->enc == 2) { bom[0] = 0xFF; bom[1] = 0xFE; }
+        else { bom[0] = 0xFE; bom[1] = 0xFF; }
+        ok = write_all(h, bom, 2);
+        if (ok && t->enc == 2) ok = write_all(h, ws, (u32)wc * 2);
+        else if (ok) {
+            u8* bytes = (u8*)xalloc((size_t)wc * 2 + 1);
+            for (int i = 0; i < wc; i++) {
+                u16 c = (u16)ws[i];
+                bytes[i * 2] = (u8)(c >> 8);
+                bytes[i * 2 + 1] = (u8)(c & 0xFF);
+            }
+            ok = write_all(h, bytes, (u32)wc * 2);
+            xfree(bytes);
+        }
+        xfree(ws);
+    } else if (t->enc == 1) {
+        int wc = MultiByteToWideChar(CP_UTF8, 0, (char*)utf8, (int)total, 0, 0);
+        wchar_t* ws = (wchar_t*)xalloc((size_t)(wc > 0 ? wc : 1) * 2);
+        if (wc > 0) MultiByteToWideChar(CP_UTF8, 0, (char*)utf8, (int)total, ws, wc);
+        int n = WideCharToMultiByte(CP_ACP, 0, ws, wc, 0, 0, 0, 0);
+        char* ab = (char*)xalloc((size_t)(n > 0 ? n : 1));
+        if (n > 0) WideCharToMultiByte(CP_ACP, 0, ws, wc, ab, n, 0, 0);
+        ok = write_all(h, ab, (u32)(n > 0 ? n : 0));
+        xfree(ab); xfree(ws);
+    } else {
+        if (t->enc == 4) { u8 bom[3] = { 0xEF, 0xBB, 0xBF }; ok = write_all(h, bom, 3); }
+        if (ok && total) ok = write_all(h, utf8, total);
     }
+    xfree(utf8);
     CloseHandle(h);
-    return 1;
+    return ok;
 }
 
 static int tab_save(Tab* t, int saveAs) {
@@ -1336,7 +1479,27 @@ static void open_file_dialog(void) {
     ofn.lpstrFile = file;
     ofn.nMaxFile = PATH_CAP;
     ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_ALLOWMULTISELECT | OFN_EXPLORER;
-    if (pGetOpen(&ofn)) open_path_in_tab(file);
+    if (pGetOpen(&ofn)) {
+        u32 fl = wlen(file);
+        const wchar_t* p2 = file + fl + 1;
+        if (*p2) {
+            const wchar_t* dir = file;
+            wchar_t full[PATH_CAP];
+            while (*p2) {
+                u32 flen = wlen(p2);
+                u32 dl = wlen(dir);
+                if (dl + 1 + flen + 1 < PATH_CAP) {
+                    for (u32 i = 0; i < dl; i++) full[i] = dir[i];
+                    u32 pos = dl;
+                    if (pos > 0 && full[pos - 1] != L'\\' && full[pos - 1] != L'/') full[pos++] = L'\\';
+                    for (u32 i = 0; i < flen; i++) full[pos + i] = p2[i];
+                    full[pos + flen] = 0;
+                    open_path_in_tab(full);
+                }
+                p2 += flen + 1;
+            }
+        } else open_path_in_tab(file);
+    }
 }
 
 static void new_tab(void) {
@@ -2551,7 +2714,7 @@ static void render_frame(void) {
         if (t->newline == 2) nls = L"Macintosh (CR)";
         else if (t->newline == 3) nls = L"Unix (LF)";
         gdi_text(gfx.ui12, ox + S10(4024) + 1, stTextY, nls, cStatus, ox, stTop, ox + g_contentW, g_editorBottom + g_statusH + 4);
-        gdi_text(gfx.ui12, ox + S10(5160) + 1, stTextY, L"UTF-8", cStatus, ox, stTop, ox + g_contentW, g_editorBottom + g_statusH + 4);
+        gdi_text(gfx.ui12, ox + S10(5160) + 1, stTextY, enc_label(t->enc), cStatus, ox, stTop, ox + g_contentW, g_editorBottom + g_statusH + 4);
     }
     draw_findbar();
     draw_menu_popup();
