@@ -19,6 +19,8 @@ Smallest/fastest standalone Win32 Notepad replacement.
   Replace/Replace All), and a minimal lazy session file.
 - **Menus:** clickable dark dropdown menus for Ficheiro, Editar, Ver, H1/Títulos, Listas and More,
   with standard Windows shortcuts, hover highlight and Escape/outside-click dismissal.
+- **Word wrap:** Ver → `Quebra de linha` toggle with checked menu item, word-boundary wrapping,
+  caret/selection/click mapping across wrapped visual rows.
 - **Save warning panel:** full-size dark Windows 11-style ContentDialog overlay (505×257 DIP,
   dimmed background, slightly rounded bordered panel, wrapped Portuguese prompt, `Guardar`
   accent button, `Não guardar`, `Cancelar`; AA corners, mouse hover/click and Enter/Esc support).

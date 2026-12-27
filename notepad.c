@@ -927,6 +927,7 @@ static int g_zoom = 100;
 static int g_menuOpen = 0;
 static int g_menuHover = -1;
 static int g_dragging = 0;
+static int g_wordWrap = 0;
 static int g_dlgActive = 0;
 static int g_dlgResult = 0;
 static int g_dlgHover = -1;
@@ -1556,6 +1557,7 @@ enum {
     A_NONE = 0, A_NEW, A_OPEN, A_SAVE, A_SAVEAS, A_CLOSE, A_EXIT,
     A_UNDO, A_REDO, A_CUT, A_COPY, A_PASTE, A_SELALL,
     A_FIND, A_REPLACE,
+    A_WORDWRAP,
     A_ZOOM_IN, A_ZOOM_OUT, A_ZOOM_RESET,
     A_H1, A_H2, A_H3, A_H0, A_BULLET, A_NUM
 };
@@ -1584,6 +1586,7 @@ static const MenuItemDef menuEditItems[] = {
     { L"Substituir...", L"Ctrl+H", A_REPLACE },
 };
 static const MenuItemDef menuViewItems[] = {
+    { L"Quebra de linha", 0, A_WORDWRAP },
     { L"Aumentar zoom", L"Ctrl++", A_ZOOM_IN },
     { L"Reduzir zoom", L"Ctrl+-", A_ZOOM_OUT },
     { L"Restaurar zoom", L"Ctrl+0", A_ZOOM_RESET },
@@ -1723,22 +1726,137 @@ static int count_visible_lines(void) {
     return h / g_lineH;
 }
 
+static int wrap_max_cols(void) {
+    int padL = g_ox + S10(168);
+    int cols = (g_editorRight - padL) / g_cw;
+    if (cols < 1) cols = 1;
+    return cols;
+}
+static u32 line_disp_len(const u8* raw, u32 rawLen) {
+    u32 col = 0;
+    for (u32 i = 0; i < rawLen; i++) {
+        if (raw[i] == '\t') col += 8 - (col & 7);
+        else col++;
+    }
+    return col;
+}
+static u32 raw_to_vis_col(const u8* raw, u32 rawLen, u32 rawOff) {
+    if (rawOff > rawLen) rawOff = rawLen;
+    u32 col = 0;
+    for (u32 i = 0; i < rawOff; i++) {
+        if (raw[i] == '\t') col += 8 - (col & 7);
+        else col++;
+    }
+    return col;
+}
+static u32 vis_col_to_raw(const u8* raw, u32 rawLen, u32 visCol) {
+    u32 col = 0;
+    for (u32 i = 0; i < rawLen; i++) {
+        if (raw[i] == '\t') {
+            u32 nxt = col + (8 - (col & 7));
+            if (visCol < nxt) return i;
+            col = nxt;
+        } else {
+            if (visCol <= col) return i;
+            col++;
+            if (col > visCol) return i;
+        }
+    }
+    return rawLen;
+}
+static u32 expand_line_disp(const u8* raw, u32 rawLen, u8* disp, u32 cap) {
+    u32 dl = 0, col = 0;
+    for (u32 i = 0; i < rawLen && dl + 8 < cap; i++) {
+        if (raw[i] == '\t') {
+            u32 to = 8 - (col & 7);
+            while (to-- && dl < cap) { disp[dl++] = ' '; col++; }
+        } else { disp[dl++] = raw[i]; col++; }
+    }
+    return dl;
+}
+static int wrap_chunks_disp(const u8* disp, u32 dl, u32* starts, u32* lens, int maxChunks) {
+    int mc = wrap_max_cols();
+    if (dl == 0) { if (maxChunks > 0) { starts[0] = 0; lens[0] = 0; } return 1; }
+    int n = 0;
+    u32 pos = 0;
+    while (pos < dl && n < maxChunks) {
+        u32 len = dl - pos;
+        if (len > (u32)mc) {
+            len = (u32)mc;
+            if (pos + len < dl) {
+                u32 br = 0;
+                for (u32 i = len; i > 0; i--) {
+                    if (disp[pos + i - 1] == ' ') { br = i; break; }
+                }
+                if (br > 0) len = br;
+            }
+        }
+        starts[n] = pos; lens[n] = len; n++;
+        pos += len;
+    }
+    if (n == 0) { starts[0] = 0; lens[0] = 0; return 1; }
+    return n;
+}
+static u32 wrap_rows_for_raw(const u8* raw, u32 rawLen) {
+    u8 disp[2048];
+    u32 dl = expand_line_disp(raw, rawLen, disp, sizeof(disp));
+    u32 st[256], ln[256];
+    return (u32)wrap_chunks_disp(disp, dl, st, ln, 256);
+}
+
 static void scroll_to_caret(Tab* t) {
     if (!t->loaded) return;
     u32 caret = t->caret;
     if (caret > t->pt.total) caret = t->pt.total;
     u32 lineStart = pt_line_start(&t->pt, caret);
-    if (lineStart < t->topOffset) t->topOffset = lineStart;
-    else {
-        u32 row = pt_nl_range(&t->pt, t->topOffset, caret);
-        int vis = count_visible_lines();
-        while (row >= (u32)vis) {
-            u8 tmp[1]; u32 next = t->topOffset;
-            pt_next_line(&t->pt, t->topOffset, tmp, 0, 0, 0, &next);
-            if (next <= t->topOffset || next > t->pt.total) break;
-            t->topOffset = next;
-            row--;
+    if (!g_wordWrap) {
+        if (lineStart < t->topOffset) t->topOffset = lineStart;
+        else {
+            u32 row = pt_nl_range(&t->pt, t->topOffset, caret);
+            int vis = count_visible_lines();
+            while (row >= (u32)vis) {
+                u8 tmp[1]; u32 next = t->topOffset;
+                pt_next_line(&t->pt, t->topOffset, tmp, 0, 0, 0, &next);
+                if (next <= t->topOffset || next > t->pt.total) break;
+                t->topOffset = next;
+                row--;
+            }
         }
+        return;
+    }
+    if (lineStart < t->topOffset) { t->topOffset = lineStart; return; }
+    u8 line[2048];
+    u32 row = 0;
+    u32 cur = t->topOffset;
+    int vis = count_visible_lines();
+    while (cur < lineStart) {
+        u32 outLen = 0, lineBytes = 0, next = t->pt.total;
+        pt_next_line(&t->pt, cur, line, 2040, &outLen, &lineBytes, &next);
+        u32 rawLen = lineBytes;
+        if (rawLen > 0 && outLen > 0 && line[outLen > 0 ? outLen - 1 : 0] == '\r') rawLen--;
+        if (rawLen > outLen) rawLen = outLen;
+        row += wrap_rows_for_raw(line, rawLen);
+        if (next <= cur || next > t->pt.total) break;
+        cur = next;
+    }
+    u32 outLen = 0, lineBytes = 0, next = t->pt.total;
+    pt_next_line(&t->pt, lineStart, line, 2040, &outLen, &lineBytes, &next);
+    u32 rawLen = lineBytes;
+    if (rawLen > 0 && outLen > 0 && line[outLen - 1] == '\r') rawLen--;
+    if (rawLen > outLen) rawLen = outLen;
+    u32 rawOff = caret > lineStart ? caret - lineStart : 0;
+    if (rawOff > rawLen) rawOff = rawLen;
+    row += raw_to_vis_col(line, rawLen, rawOff) / (u32)wrap_max_cols();
+    while (row >= (u32)vis) {
+        u32 o2 = 0, b2 = 0, nx = 0;
+        pt_next_line(&t->pt, t->topOffset, line, 2040, &o2, &b2, &nx);
+        u32 rl = b2;
+        if (rl > 0 && o2 > 0 && line[o2 - 1] == '\r') rl--;
+        if (rl > o2) rl = o2;
+        u32 rows = wrap_rows_for_raw(line, rl);
+        if (nx <= t->topOffset || nx > t->pt.total) break;
+        t->topOffset = nx;
+        row = row > rows ? row - rows : 0;
     }
 }
 
@@ -1839,7 +1957,12 @@ static void draw_menu_popup(void) {
     for (int i = 0; i < count; i++) {
         int ry = y + pad + i * rowH;
         if (i == g_menuHover) fill_rect(x + S(4), ry, w - S(8), rowH, PX(0x3D, 0x3D, 0x3D));
-        gdi_text(gfx.ui14, tx, ry + S(5), items[i].label, PX(0xE1, 0xE1, 0xE1), x, ry, x + w, ry + rowH);
+        int lx = tx;
+        if (items[i].act == A_WORDWRAP) {
+            if (g_wordWrap) gdi_text(gfx.ui12, tx, ry + S(7), L"✓", PX(0x60, 0xCD, 0xFF), x, ry, x + w, ry + rowH);
+            lx = tx + S(18);
+        }
+        gdi_text(gfx.ui14, lx, ry + S(5), items[i].label, PX(0xE1, 0xE1, 0xE1), x, ry, x + w, ry + rowH);
         if (items[i].key) {
             int kw = text_width_w(gfx.ui12, items[i].key, (int)wlen(items[i].key));
             gdi_text(gfx.ui12, x + w - S(12) - kw, ry + S(7), items[i].key, PX(0xA6, 0xA6, 0xA6), x, ry, x + w, ry + rowH);
@@ -2314,42 +2437,88 @@ static void render_frame(void) {
         u32 selE = selA < selC ? selC : selA;
         u8 line[2048];
         int maxLines = count_visible_lines() + 1;
-        for (int row = 0; row < maxLines && y <= g_editorBottom; row++) {
+        int guard = 0;
+        while (y <= g_editorBottom && guard++ < 100000) {
             u32 outLen = 0, lineBytes = 0, next = t->pt.total;
             pt_next_line(&t->pt, lineStart, line, 2040, &outLen, &lineBytes, &next);
             u32 lineEnd = lineStart + lineBytes;
-            u32 dispLen = outLen;
-            if (dispLen > 0 && line[dispLen - 1] == '\r') dispLen--;
-            if (selS != selE && selS < next && selE > lineStart) {
-                u32 a = selS > lineStart ? selS : lineStart;
-                u32 b = selE < next ? selE : next;
-                if (b > a) {
-                    int cx1 = padL + (int)(a - lineStart) * g_cw;
-                    int cx2 = padL + (int)(b - lineStart) * g_cw;
-                    if (cx2 > cx1) fill_rect(cx1, y, cx2 - cx1, g_lineH, cSel);
-                }
-            }
+            u32 rawLen = outLen;
+            if (rawLen > 0 && line[rawLen - 1] == '\r') rawLen--;
             u8 disp[2048];
             u32 dl = 0;
             u32 col = 0;
-            for (u32 i = 0; i < dispLen && dl + 8 < sizeof(disp); i++) {
+            for (u32 i = 0; i < rawLen && dl + 8 < sizeof(disp); i++) {
                 u8 ch = line[i];
                 if (ch == '\t') {
                     u32 to = 8 - (col & 7);
                     while (to-- && dl < sizeof(disp)) { disp[dl++] = ' '; col++; }
                 } else { disp[dl++] = ch; col++; }
             }
-            draw_text(padL, y, disp, dl, cText, cEditor, ox + g_contentW - 2);
-            if (t->caret >= lineStart && t->caret <= lineEnd) {
-                int cxp = padL;
-                if (t->caret > lineStart) {
-                    u32 visBytes = t->caret - lineStart;
-                    if (visBytes > dispLen) visBytes = dispLen;
-                    cxp = padL + (int)visBytes * g_cw;
+            if (g_wordWrap) {
+                u32 starts[256], lens[256];
+                int rows = wrap_chunks_disp(disp, dl, starts, lens, 256);
+                int hasCaret = (t->caret >= lineStart && t->caret <= lineStart + rawLen);
+                u32 caretVisCol = 0;
+                if (hasCaret) {
+                    u32 ro = t->caret - lineStart;
+                    if (ro > rawLen) ro = rawLen;
+                    caretVisCol = raw_to_vis_col(line, rawLen, ro);
                 }
-                fill_rect(cxp, y + gfx.glyphTop, 1, gfx.caretH, cText);
+                int caretChunk = -1;
+                if (hasCaret) {
+                    for (int r = 0; r < rows; r++) {
+                        if (caretVisCol >= starts[r] && caretVisCol <= starts[r] + lens[r]) caretChunk = r;
+                    }
+                }
+                for (int r = 0; r < rows && y <= g_editorBottom; r++) {
+                    u32 start = starts[r];
+                    u32 clen = lens[r];
+                    u32 bg = cEditor;
+                    if (selS != selE && selS < lineStart + rawLen + 1 && selE > lineStart) {
+                        u32 rs = selS > lineStart ? selS - lineStart : 0;
+                        u32 re = selE > lineStart ? selE - lineStart : 0;
+                        if (rs > rawLen) rs = rawLen;
+                        if (re > rawLen) re = rawLen;
+                        u32 vs = raw_to_vis_col(line, rawLen, rs);
+                        u32 ve = raw_to_vis_col(line, rawLen, re);
+                        if (ve > start && vs < start + clen) {
+                            u32 a = vs > start ? vs : start;
+                            u32 b = ve < start + clen ? ve : start + clen;
+                            if (b > a) {
+                                fill_rect(padL + (int)(a - start) * g_cw, y, (int)(b - a) * g_cw, g_lineH, cSel);
+                                if (a == start && b == start + clen) bg = cSel;
+                            }
+                        }
+                    }
+                    draw_text(padL, y, disp + start, clen, cText, bg, ox + g_contentW - 2);
+                    if (hasCaret && caretChunk == r) {
+                        int cxp = padL + (int)(caretVisCol - start) * g_cw;
+                        fill_rect(cxp, y + gfx.glyphTop, 1, gfx.caretH, cText);
+                    }
+                    y += g_lineH;
+                }
+            } else {
+                if (selS != selE && selS < lineStart + rawLen + 1 && selE > lineStart) {
+                    u32 a = selS > lineStart ? selS : lineStart;
+                    u32 b = selE < lineStart + rawLen + 1 ? selE : lineStart + rawLen;
+                    if (b > a) {
+                        int cx1 = padL + (int)(a - lineStart) * g_cw;
+                        int cx2 = padL + (int)(b - lineStart) * g_cw;
+                        if (cx2 > cx1) fill_rect(cx1, y, cx2 - cx1, g_lineH, cSel);
+                    }
+                }
+                draw_text(padL, y, disp, dl, cText, cEditor, ox + g_contentW - 2);
+                if (t->caret >= lineStart && t->caret <= lineStart + rawLen) {
+                    int cxp = padL;
+                    if (t->caret > lineStart) {
+                        u32 ro = t->caret - lineStart;
+                        if (ro > rawLen) ro = rawLen;
+                        cxp = padL + (int)raw_to_vis_col(line, rawLen, ro) * g_cw;
+                    }
+                    fill_rect(cxp, y + gfx.glyphTop, 1, gfx.caretH, cText);
+                }
+                y += g_lineH;
             }
-            y += g_lineH;
             if (next >= t->pt.total) break;
             if (next <= lineStart) break;
             lineStart = next;
@@ -2748,19 +2917,49 @@ static u32 editor_pos_from_mouse(int mx, int my) {
     int row = (my - startY) / g_lineH;
     if (row < 0) row = 0;
     u32 lineStart = t->topOffset;
-    u8 tmp[1]; u32 next = lineStart;
-    for (int i = 0; i < row; i++) {
-        pt_next_line(&t->pt, lineStart, tmp, 0, 0, 0, &next);
-        if (next <= lineStart) break;
-        lineStart = next;
-        if (lineStart >= t->pt.total) break;
+    if (!g_wordWrap) {
+        u8 tmp[1]; u32 next = lineStart;
+        for (int i = 0; i < row; i++) {
+            pt_next_line(&t->pt, lineStart, tmp, 0, 0, 0, &next);
+            if (next <= lineStart) break;
+            lineStart = next;
+            if (lineStart >= t->pt.total) break;
+        }
+        u32 lineEnd = pt_line_end(&t->pt, lineStart, 0);
+        int col = (mx - padL) / g_cw;
+        if (col < 0) col = 0;
+        u32 pos = lineStart + (u32)col;
+        if (pos > lineEnd) pos = lineEnd;
+        return pos;
     }
-    u32 lineEnd = pt_line_end(&t->pt, lineStart, 0);
-    int col = (mx - padL) / g_cw;
-    if (col < 0) col = 0;
-    u32 pos = lineStart + (u32)col;
-    if (pos > lineEnd) pos = lineEnd;
-    return pos;
+    int mc = wrap_max_cols();
+    u8 line[2048];
+    int guard = 0;
+    while (guard++ < 100000) {
+        u32 outLen = 0, lineBytes = 0, next = t->pt.total;
+        pt_next_line(&t->pt, lineStart, line, 2040, &outLen, &lineBytes, &next);
+        u32 rawLen = outLen;
+        if (rawLen > 0 && line[rawLen - 1] == '\r') rawLen--;
+        u8 disp[2048];
+        u32 dl = expand_line_disp(line, rawLen, disp, sizeof(disp));
+        u32 starts[256], lens[256];
+        int rows = wrap_chunks_disp(disp, dl, starts, lens, 256);
+        (void)mc;
+        if (row < rows) {
+            int xcol = (mx - padL) / g_cw;
+            if (xcol < 0) xcol = 0;
+            if ((u32)xcol > lens[row]) xcol = (int)lens[row];
+            u32 visCol = starts[row] + (u32)xcol;
+            u32 ro = vis_col_to_raw(line, rawLen, visCol);
+            u32 pos = lineStart + ro;
+            if (pos > lineStart + rawLen) pos = lineStart + rawLen;
+            return pos;
+        }
+        row -= (int)rows;
+        if (next >= t->pt.total || next <= lineStart) break;
+        lineStart = next;
+    }
+    return t->pt.total;
 }
 
 static void click_editor(int mx, int my, int extend) {
@@ -2862,6 +3061,7 @@ static void menu_execute(int act) {
     case A_SELALL: t->anchor = 0; t->caret = t->pt.total; ensure_caret_visible_and_redraw(); break;
     case A_FIND: open_find(1); break;
     case A_REPLACE: open_find(2); break;
+    case A_WORDWRAP: g_wordWrap = !g_wordWrap; scroll_to_caret(t); redraw(); break;
     case A_ZOOM_IN: set_zoom(g_zoom + 10); break;
     case A_ZOOM_OUT: set_zoom(g_zoom - 10); break;
     case A_ZOOM_RESET: set_zoom(100); break;
