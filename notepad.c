@@ -688,6 +688,10 @@ static void scroll_to_caret(Tab* t);
 static int S(int dip);
 static int S10(int tenths);
 static int ask_save_changes_panel(const wchar_t* tabTitle);
+static void open_find(int mode);
+static void close_find(void);
+static void find_step(int dir);
+static void find_enter_key(void);
 static void set_title_basename(Tab* t) {
     if (!t->path[0]) { wcopy(t->title, L"Untitled", TITLE_CAP); return; }
     const wchar_t* base = t->path;
@@ -911,7 +915,7 @@ typedef struct Gfx {
     HDC scratchDC;
 } Gfx;
 static Gfx gfx;
-static int g_titleH = 0, g_menuY = 0, g_menuH = 0;
+static int g_titleH = 0, g_menuY = 0, g_menuH = 0, g_findH = 0;
 static int g_editorLeft = 0, g_editorRight = 0;
 static int g_statusTop = 0;
 static int g_ox = 0, g_contentW = 0, g_contentH = 0, g_margin = 0;
@@ -925,6 +929,15 @@ static int g_dlgActive = 0;
 static int g_dlgResult = 0;
 static int g_dlgHover = -1;
 static wchar_t g_dlgName[TITLE_CAP];
+static int g_findMode = 0; /* 0 none, 1 find, 2 replace */
+static int g_findFocus = 0; /* 0 find field, 1 replace field */
+static int g_findMatchCase = 0;
+static int g_findHover = -1;
+static wchar_t g_findText[256];
+static wchar_t g_replaceText[256];
+static int g_findLen = 0;
+static int g_replaceLen = 0;
+static int g_skipFindCtrlChar = 0;
 
 static u32 blend_pixel(u32 fg, u32 bg, u32 a) {
     if (a == 255) return fg;
@@ -1539,6 +1552,7 @@ enum { M_NONE = 0, M_FILE, M_EDIT, M_VIEW, M_H1, M_LIST, M_MORE };
 enum {
     A_NONE = 0, A_NEW, A_OPEN, A_SAVE, A_SAVEAS, A_CLOSE, A_EXIT,
     A_UNDO, A_REDO, A_CUT, A_COPY, A_PASTE, A_SELALL,
+    A_FIND, A_REPLACE,
     A_ZOOM_IN, A_ZOOM_OUT, A_ZOOM_RESET,
     A_H1, A_H2, A_H3, A_H0, A_BULLET, A_NUM
 };
@@ -1563,6 +1577,8 @@ static const MenuItemDef menuEditItems[] = {
     { L"Copy", L"Ctrl+C", A_COPY },
     { L"Paste", L"Ctrl+V", A_PASTE },
     { L"Select all", L"Ctrl+A", A_SELALL },
+    { L"Find...", L"Ctrl+F", A_FIND },
+    { L"Replace...", L"Ctrl+H", A_REPLACE },
 };
 static const MenuItemDef menuViewItems[] = {
     { L"Zoom in", L"Ctrl++", A_ZOOM_IN },
@@ -1618,7 +1634,7 @@ static void menu_popup_rect(int id, int* x, int* y, int* w, int* h) {
     if (px + *w > g_ox + g_contentW - 2) px = g_ox + g_contentW - 2 - *w;
     if (px < g_ox) px = g_ox;
     *x = px;
-    *y = g_editorTop + S(2);
+    *y = g_menuY + g_menuH + S(2);
 }
 
 /* ---------------- layout / painting ---------------- */
@@ -1641,7 +1657,8 @@ static void compute_layout(void) {
     g_tabH = g_titleH;
     g_menuY = g_titleH;
     g_menuH = S(32);
-    g_editorTop = g_menuY + g_menuH;
+    g_findH = g_findMode ? S(40) : 0;
+    g_editorTop = g_menuY + g_menuH + g_findH;
     g_statusH = S(32);
     g_editorBottom = g_contentH - g_statusH;
     if (g_editorBottom < g_editorTop) g_editorBottom = g_editorTop;
@@ -1964,6 +1981,145 @@ static void draw_dialog(void) {
     }
 }
 
+#define FB_FINDNEXT 0
+#define FB_FINDPREV 1
+#define FB_REPLACE 2
+#define FB_REPLACEALL 3
+
+typedef struct FindLayout {
+    int barX, barY, barW, barH;
+    int in1[4];
+    int in2[4];
+    int btn[4][4];
+    int btnCount;
+    int check[4];
+    int close[4];
+    int btnIds[4];
+} FindLayout;
+
+static void find_click_label(int id, const wchar_t** out) {
+    switch (id) {
+    case FB_FINDNEXT: *out = L"Find Next"; break;
+    case FB_FINDPREV: *out = L"Previous"; break;
+    case FB_REPLACE: *out = L"Replace"; break;
+    case FB_REPLACEALL: *out = L"Replace All"; break;
+    default: *out = L""; break;
+    }
+}
+
+static void find_layout(FindLayout* fl) {
+    memset(fl, 0, sizeof(*fl));
+    fl->barX = g_ox;
+    fl->barY = g_menuY + g_menuH;
+    fl->barW = g_contentW;
+    fl->barH = S(40);
+    int pad = S(10), gap = S(6);
+    int inH = S(28);
+    int y = fl->barY + (fl->barH - inH) / 2;
+    int x = fl->barX + pad;
+    int w1 = g_findMode == 2 ? S(150) : S(190);
+    fl->in1[0] = x; fl->in1[1] = y; fl->in1[2] = w1; fl->in1[3] = inH;
+    x += w1 + gap;
+    if (g_findMode == 2) {
+        int w2 = S(130);
+        fl->in2[0] = x; fl->in2[1] = y; fl->in2[2] = w2; fl->in2[3] = inH;
+        x += w2 + gap;
+    }
+    fl->btnCount = 0;
+    int ids[4]; int nids = 0;
+    if (g_findMode == 2) {
+        ids[nids++] = FB_FINDNEXT;
+        ids[nids++] = FB_REPLACE;
+        ids[nids++] = FB_REPLACEALL;
+    } else {
+        ids[nids++] = FB_FINDNEXT;
+        ids[nids++] = FB_FINDPREV;
+    }
+    for (int i = 0; i < nids; i++) {
+        const wchar_t* lab; find_click_label(ids[i], &lab);
+        int tw = text_width_w(gfx.ui12, lab, (int)wlen(lab));
+        int bw = tw + S(16);
+        if (bw < S(52)) bw = S(52);
+        int b = fl->btnCount++;
+        fl->btnIds[b] = ids[i];
+        fl->btn[b][0] = x; fl->btn[b][1] = y; fl->btn[b][2] = bw; fl->btn[b][3] = inH;
+        x += bw + gap;
+    }
+    // Aa toggle
+    fl->check[0] = x; fl->check[1] = y; fl->check[2] = S(28); fl->check[3] = inH;
+    x += S(28) + gap;
+    fl->close[0] = x; fl->close[1] = y; fl->close[2] = S(26); fl->close[3] = inH;
+}
+
+static int find_hit_rect(const int r[4], int mx, int my) {
+    return mx >= r[0] && mx < r[0] + r[2] && my >= r[1] && my < r[1] + r[3];
+}
+
+static int find_hit_control(int mx, int my) {
+    if (g_findMode == 0) return -1;
+    FindLayout fl; find_layout(&fl);
+    if (find_hit_rect(fl.in1, mx, my)) return 100;
+    if (g_findMode == 2 && find_hit_rect(fl.in2, mx, my)) return 101;
+    for (int i = 0; i < fl.btnCount; i++) if (find_hit_rect(fl.btn[i], mx, my)) return i;
+    if (find_hit_rect(fl.check, mx, my)) return 102;
+    if (find_hit_rect(fl.close, mx, my)) return 103;
+    return -1;
+}
+
+static void draw_findbar(void) {
+    if (g_findMode == 0) return;
+    FindLayout fl; find_layout(&fl);
+    fill_rect(fl.barX, fl.barY, fl.barW, fl.barH, PX(0x2C, 0x2C, 0x2C));
+    fill_rect(fl.barX, fl.barY + fl.barH - 1, fl.barW, 1, PX(0x20, 0x20, 0x20));
+    /* inputs */
+    for (int f = 0; f < (g_findMode == 2 ? 2 : 1); f++) {
+        int* r = f == 0 ? fl.in1 : fl.in2;
+        int focused = (g_findFocus == f);
+        fill_round_rect(r[0] - 1, r[1] - 1, r[2] + 2, r[3] + 2, S(4),
+                        focused ? PX(0x60, 0xCD, 0xFF) : PX(0x3D, 0x3D, 0x3D));
+        fill_round_rect(r[0], r[1], r[2], r[3], S(3), PX(0x1F, 0x1F, 0x1F));
+        wchar_t* txt = f == 0 ? g_findText : g_replaceText;
+        int len = f == 0 ? g_findLen : g_replaceLen;
+        int tx = r[0] + S(7);
+        int ty = r[1] + S(5);
+        if (len > 0) {
+            gdi_text_w(gfx.ui12, tx, ty, txt, len, PX(0xFF, 0xFF, 0xFF), r[0], r[1], r[0] + r[2], r[1] + r[3]);
+        } else {
+            gdi_text(gfx.ui12, tx, ty, f == 0 ? L"Find" : L"Replace", PX(0x90, 0x90, 0x90), r[0], r[1], r[0] + r[2], r[1] + r[3]);
+        }
+        if (focused) {
+            int tw = text_width_w(gfx.ui12, txt, len);
+            int cx = tx + tw;
+            if (cx > r[0] + r[2] - S(4)) cx = r[0] + r[2] - S(4);
+            fill_rect(cx, r[1] + S(5), 1, S(18), PX(0xFF, 0xFF, 0xFF));
+        }
+    }
+    /* buttons */
+    for (int i = 0; i < fl.btnCount; i++) {
+        const wchar_t* lab; find_click_label(fl.btnIds[i], &lab);
+        u32 bg = PX(0x33, 0x33, 0x33);
+        if (g_findHover == i) bg = PX(0x3D, 0x3D, 0x3D);
+        fill_round_rect(fl.btn[i][0], fl.btn[i][1], fl.btn[i][2], fl.btn[i][3], S(4), bg);
+        int tw = text_width_w(gfx.ui12, lab, (int)wlen(lab));
+        gdi_text(gfx.ui12, fl.btn[i][0] + (fl.btn[i][2] - tw) / 2, fl.btn[i][1] + S(5), lab, PX(0xFF, 0xFF, 0xFF),
+                 fl.btn[i][0], fl.btn[i][1], fl.btn[i][0] + fl.btn[i][2], fl.btn[i][1] + fl.btn[i][3]);
+    }
+    /* Aa toggle */
+    u32 cbg = g_findMatchCase ? PX(0x60, 0xCD, 0xFF) : PX(0x33, 0x33, 0x33);
+    if (g_findHover == 102) cbg = g_findMatchCase ? PX(0x7C, 0xD6, 0xFF) : PX(0x3D, 0x3D, 0x3D);
+    fill_round_rect(fl.check[0], fl.check[1], fl.check[2], fl.check[3], S(4), cbg);
+    u32 cfg = g_findMatchCase ? PX(0, 0, 0) : PX(0xFF, 0xFF, 0xFF);
+    gdi_text(gfx.ui12, fl.check[0] + S(6), fl.check[1] + S(5), L"Aa", cfg, fl.check[0], fl.check[1], fl.check[0] + fl.check[2], fl.check[1] + fl.check[3]);
+    /* close X */
+    u32 xbg = g_findHover == 103 ? PX(0x3D, 0x3D, 0x3D) : PX(0x2C, 0x2C, 0x2C);
+    fill_round_rect(fl.close[0], fl.close[1], fl.close[2], fl.close[3], S(4), xbg);
+    int cx = fl.close[0] + fl.close[2] / 2, cy = fl.close[1] + fl.close[3] / 2;
+    for (int d = -S(4); d <= S(4); d++) {
+        fill_rect(cx + d, cy + d, S(2), S(2), PX(0xE1, 0xE1, 0xE1));
+        fill_rect(cx + d, cy - d, S(2), S(2), PX(0xE1, 0xE1, 0xE1));
+    }
+}
+
 static int ask_save_changes_panel(const wchar_t* tabTitle) {
     wcopy(g_dlgName, tabTitle, TITLE_CAP);
     g_dlgActive = 1;
@@ -2189,6 +2345,7 @@ static void render_frame(void) {
         gdi_text(gfx.ui12, ox + S10(4024) + 1, stTextY, nls, cStatus, ox, stTop, ox + g_contentW, g_editorBottom + g_statusH + 4);
         gdi_text(gfx.ui12, ox + S10(5160) + 1, stTextY, L"UTF-8", cStatus, ox, stTop, ox + g_contentW, g_editorBottom + g_statusH + 4);
     }
+    draw_findbar();
     draw_menu_popup();
     if (g_dlgActive) draw_dialog();
     GdiFlush();
@@ -2351,6 +2508,160 @@ static void paste_clipboard(Tab* t) {
     CloseClipboard();
 }
 
+static int wto_utf8(const wchar_t* s, int n, char* out, int cap) {
+    if (n <= 0) return 0;
+    int c = WideCharToMultiByte(CP_UTF8, 0, s, n, out, cap, 0, 0);
+    return c > 0 ? c : 0;
+}
+static int bytes_match(const u8* a, const u8* b, u32 n, int matchCase) {
+    for (u32 i = 0; i < n; i++) {
+        u8 x = a[i], y = b[i];
+        if (!matchCase) {
+            if (x >= 'A' && x <= 'Z') x += 32;
+            if (y >= 'A' && y <= 'Z') y += 32;
+        }
+        if (x != y) return 0;
+    }
+    return 1;
+}
+
+static void open_find(int mode) {
+    g_findMode = mode;
+    if (mode == 1 && g_findFocus > 0) g_findFocus = 0;
+    compute_layout();
+    redraw();
+}
+static void close_find(void) {
+    if (g_findMode == 0) return;
+    g_findMode = 0;
+    g_findFocus = 0;
+    g_findHover = -1;
+    compute_layout();
+    redraw();
+}
+static void find_step(int dir) {
+    if (g_findMode == 0 || g_findLen <= 0 || g_tabCount <= 0) return;
+    Tab* t = &g_tabs[g_active];
+    if (!t->loaded) return;
+    char needle[1024];
+    int nlen = wto_utf8(g_findText, g_findLen, needle, sizeof(needle));
+    if (nlen <= 0) return;
+    u32 total = t->pt.total;
+    if (total == 0) return;
+    u8* buf = (u8*)xalloc(total);
+    pt_copy(&t->pt, 0, total, buf);
+    u32 sa = t->anchor < t->caret ? t->anchor : t->caret;
+    u32 sc = t->anchor < t->caret ? t->caret : t->anchor;
+    if (sa > total) sa = total;
+    if (sc > total) sc = total;
+    u32 found = 0xFFFFFFFFu;
+    if (dir >= 0) {
+        u32 start = sc;
+        for (u32 i = start; i + (u32)nlen <= total; i++) {
+            if (bytes_match(buf + i, (const u8*)needle, (u32)nlen, g_findMatchCase)) { found = i; break; }
+        }
+        if (found == 0xFFFFFFFFu) {
+            u32 lim = start + (u32)nlen <= total ? start : total;
+            for (u32 i = 0; i <= start && i + (u32)nlen <= total && i < lim + 1; i++) {
+                if (bytes_match(buf + i, (const u8*)needle, (u32)nlen, g_findMatchCase)) { found = i; break; }
+            }
+        }
+    } else {
+        if (sa >= (u32)nlen) {
+            for (u32 i = sa - (u32)nlen + 1; i > 0; i--) {
+                u32 j = i - 1;
+                if (j + (u32)nlen <= total && bytes_match(buf + j, (const u8*)needle, (u32)nlen, g_findMatchCase)) { found = j; break; }
+            }
+        }
+        if (found == 0xFFFFFFFFu && total >= (u32)nlen) {
+            for (u32 j = total - (u32)nlen + 1; j > 0; j--) {
+                u32 i = j - 1;
+                if (bytes_match(buf + i, (const u8*)needle, (u32)nlen, g_findMatchCase)) { found = i; break; }
+            }
+        }
+    }
+    xfree(buf);
+    if (found == 0xFFFFFFFFu) return;
+    t->anchor = found;
+    t->caret = found + (u32)nlen;
+    ensure_caret_visible_and_redraw();
+}
+
+static void replace_selected_if_match(void) {
+    if (g_findLen <= 0 || g_tabCount <= 0) return;
+    Tab* t = &g_tabs[g_active];
+    if (!t->loaded) return;
+    char needle[1024];
+    int nlen = wto_utf8(g_findText, g_findLen, needle, sizeof(needle));
+    if (nlen <= 0) return;
+    u32 total = t->pt.total;
+    u32 a = t->anchor < t->caret ? t->anchor : t->caret;
+    u32 c = t->anchor < t->caret ? t->caret : t->anchor;
+    if (a > total) a = total;
+    if (c > total) c = total;
+    if (c - a != (u32)nlen) return;
+    u8* sel = (u8*)xalloc(nlen);
+    pt_copy(&t->pt, a, (u32)nlen, sel);
+    int ok = bytes_match(sel, (const u8*)needle, (u32)nlen, g_findMatchCase);
+    xfree(sel);
+    if (!ok) return;
+    char repl[1024];
+    int rlen = wto_utf8(g_replaceText, g_replaceLen, repl, sizeof(repl));
+    tab_edit(t, a, (u32)nlen, (const u8*)repl, (u32)rlen, 0);
+    t->anchor = a; t->caret = a + (u32)rlen;
+    update_window_title();
+}
+
+static void replace_one_action(void) {
+    if (g_findMode == 0 || g_findLen <= 0) return;
+    replace_selected_if_match();
+    find_step(1);
+    redraw();
+}
+
+static void replace_all_action(void) {
+    if (g_findLen <= 0 || g_tabCount <= 0) return;
+    Tab* t = &g_tabs[g_active];
+    if (!t->loaded) return;
+    char needle[1024], repl[1024];
+    int nlen = wto_utf8(g_findText, g_findLen, needle, sizeof(needle));
+    int rlen = wto_utf8(g_replaceText, g_replaceLen, repl, sizeof(repl));
+    if (nlen <= 0) return;
+    u32 total = t->pt.total;
+    if (total == 0) return;
+    u8* buf = (u8*)xalloc(total);
+    pt_copy(&t->pt, 0, total, buf);
+    u32 maxOut = total + (total / (u32)nlen + 1) * (u32)(rlen > nlen ? rlen - nlen : 0) + (u32)(rlen > 0 ? rlen : 0);
+    u8* out = (u8*)xalloc(maxOut);
+    u32 olen = 0, pos = 0, count = 0;
+    while (pos <= total) {
+        u32 idx = 0xFFFFFFFFu;
+        for (u32 i = pos; i + (u32)nlen <= total; i++) {
+            if (bytes_match(buf + i, (const u8*)needle, (u32)nlen, g_findMatchCase)) { idx = i; break; }
+        }
+        if (idx == 0xFFFFFFFFu) break;
+        u32 keep = idx - pos;
+        memcpy(out + olen, buf + pos, keep); olen += keep;
+        memcpy(out + olen, repl, (u32)rlen); olen += (u32)rlen;
+        pos = idx + (u32)nlen;
+        count++;
+    }
+    if (count > 0) {
+        u32 keep = total - pos;
+        if (keep) { memcpy(out + olen, buf + pos, keep); olen += keep; }
+        tab_edit(t, 0, total, out, olen, 0);
+        t->anchor = 0; t->caret = 0;
+        update_window_title();
+        ensure_caret_visible_and_redraw();
+    }
+    xfree(out); xfree(buf);
+}
+
+static void find_enter_key(void) {
+    if (g_findMode == 2 && g_findFocus == 1) replace_one_action();
+    else find_step(1);
+}
+
 static void wheel_scroll(int deltaLines) {
     Tab* t = &g_tabs[g_active];
     if (!t->loaded) return;
@@ -2508,6 +2819,8 @@ static void menu_execute(int act) {
     case A_COPY: copy_selection(t, 0); break;
     case A_PASTE: paste_clipboard(t); break;
     case A_SELALL: t->anchor = 0; t->caret = t->pt.total; ensure_caret_visible_and_redraw(); break;
+    case A_FIND: open_find(1); break;
+    case A_REPLACE: open_find(2); break;
     case A_ZOOM_IN: set_zoom(g_zoom + 10); break;
     case A_ZOOM_OUT: set_zoom(g_zoom - 10); break;
     case A_ZOOM_RESET: set_zoom(100); break;
@@ -2521,7 +2834,7 @@ static void menu_execute(int act) {
 }
 
 static int menu_bar_hit(int mx, int my) {
-    if (my < g_menuY || my > g_editorTop) return -1;
+    if (my < g_menuY || my > g_menuY + g_menuH) return -1;
     int cx = mx - g_ox;
     if (cx >= S10(40) && cx < S10(460)) return M_FILE;
     if (cx >= S10(488) && cx < S10(908)) return M_EDIT;
@@ -2713,6 +3026,25 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             g_menuOpen = 0; g_menuHover = -1; redraw();
             return 0;
         }
+        if (g_findMode) {
+            FindLayout fl; find_layout(&fl);
+            if (my >= fl.barY && my < fl.barY + fl.barH) {
+                int hit = find_hit_control(mx, my);
+                if (hit == 100) { g_findFocus = 0; redraw(); }
+                else if (hit == 101) { g_findFocus = 1; redraw(); }
+                else if (hit == 102) { g_findMatchCase = !g_findMatchCase; redraw(); }
+                else if (hit == 103) { close_find(); }
+                else if (hit >= 0 && hit < fl.btnCount) {
+                    int id = fl.btnIds[hit];
+                    if (id == FB_FINDNEXT) find_step(1);
+                    else if (id == FB_FINDPREV) find_step(-1);
+                    else if (id == FB_REPLACE) replace_one_action();
+                    else if (id == FB_REPLACEALL) replace_all_action();
+                    redraw();
+                }
+                return 0;
+            }
+        }
         if (my >= 0 && my <= S10(320)) {
             int bw = S10(464);
             int minX = S10(4844), maxX = S10(5308), closeX = S10(5780);
@@ -2774,6 +3106,14 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             int idx = menu_popup_hit(mx, my);
             if (idx != g_menuHover) { g_menuHover = idx; redraw(); }
         }
+        if (g_findMode) {
+            int hit = find_hit_control(mx, my);
+            int hov = -1;
+            if (hit >= 0 && hit < 4) hov = hit;
+            else if (hit == 102) hov = 102;
+            else if (hit == 103) hov = 103;
+            if (hov != g_findHover) { g_findHover = hov; redraw(); }
+        }
         if (g_dragging && (wp & MK_LBUTTON) && g_tabCount > 0) {
             Tab* t = &g_tabs[g_active];
             if (t->loaded) {
@@ -2803,6 +3143,19 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     }
     case WM_CHAR: {
+        if (g_findMode) {
+            wchar_t wc = (wchar_t)wp;
+            if (g_skipFindCtrlChar) {
+                g_skipFindCtrlChar = 0;
+                if (wc < 32) return 0;
+            }
+            wchar_t* field = g_findFocus == 0 ? g_findText : g_replaceText;
+            int* len = g_findFocus == 0 ? &g_findLen : &g_replaceLen;
+            if (wc == 8) { if (*len > 0) (*len)--; }
+            else if (wc >= 32 && wc != 127 && *len < 255) { field[(*len)++] = wc; }
+            redraw();
+            return 0;
+        }
         if (g_tabCount <= 0) return 0;
         ensure_active_loaded();
         Tab* t = &g_tabs[g_active];
@@ -2816,11 +3169,20 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     }
     case WM_KEYDOWN: {
         if (wp == VK_ESCAPE && g_menuOpen) { g_menuOpen = 0; g_menuHover = -1; redraw(); return 0; }
+        int ctrl = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
+        int shift = (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
+        if (g_findMode) {
+            if (wp == VK_ESCAPE) { close_find(); return 0; }
+            if (wp == VK_RETURN) { find_enter_key(); return 0; }
+            if (wp == VK_F3) { find_step(shift ? -1 : 1); return 0; }
+            if (wp == VK_TAB) { if (g_findMode == 2) { g_findFocus = 1 - g_findFocus; redraw(); } return 0; }
+            if (ctrl && wp == 'F') { g_skipFindCtrlChar = 1; if (g_findMode != 1) open_find(1); else { g_findFocus = 0; redraw(); } return 0; }
+            if (ctrl && wp == 'H') { g_skipFindCtrlChar = 1; if (g_findMode != 2) open_find(2); else { g_findFocus = 0; redraw(); } return 0; }
+            if (!ctrl) return 0;
+        }
         if (g_tabCount <= 0) return 0;
         ensure_active_loaded();
         Tab* t = &g_tabs[g_active];
-        int ctrl = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
-        int shift = (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
         if (ctrl) {
             switch (wp) {
             case 'N': case 'T': new_tab(); return 0;
@@ -2838,6 +3200,8 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             case 'C': copy_selection(t, 0); return 0;
             case 'X': copy_selection(t, 1); return 0;
             case 'V': paste_clipboard(t); return 0;
+            case 'F': g_skipFindCtrlChar = 1; open_find(1); return 0;
+            case 'H': g_skipFindCtrlChar = 1; open_find(2); return 0;
             case 'Z': tab_undo(t); ensure_caret_visible_and_redraw(); return 0;
             case 'Y': tab_redo(t); ensure_caret_visible_and_redraw(); return 0;
             case VK_HOME: set_caret(t, 0, shift); return 0;
@@ -2846,6 +3210,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         }
         switch (wp) {
+        case VK_F3: find_step(shift ? -1 : 1); return 0;
         case VK_LEFT: move_left_right(t, -1, shift); return 0;
         case VK_RIGHT: move_left_right(t, 1, shift); return 0;
         case VK_UP: move_line(t, -1, shift); return 0;

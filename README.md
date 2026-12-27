@@ -15,7 +15,8 @@ Smallest/fastest standalone Win32 Notepad replacement.
 - **Editing:** tabs, new/open/save/save as/close, undo/redo, selection (drag, double-click word,
   Shift+arrows), clipboard copy/cut/paste, bold/italic wrapping, H1/list prefixes, arrows/home/end/
   page keys, mouse wheel, Ctrl+wheel/Ctrl+± zoom, status bar (Ln/Col/chars/encoding/EOL/zoom),
-  dirty title, and a minimal lazy session file.
+  dirty title, Find/Replace bar (`Ctrl+F`, `Ctrl+H`, `F3`, `Shift+F3`, match-case toggle,
+  Replace/Replace All), and a minimal lazy session file.
 - **Menus:** clickable dark dropdown menus for File, Edit, View, H1/Headings, Lists and More,
   with standard Windows shortcuts, hover highlight and Escape/outside-click dismissal.
 - **Save warning panel:** compact dark Windows 11-style ContentDialog overlay (dimmed background,
