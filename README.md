@@ -18,6 +18,9 @@ Smallest/fastest standalone Win32 Notepad replacement.
   dirty title, and a minimal lazy session file.
 - **Menus:** clickable dark dropdown menus for Ficheiro, Editar, Ver, H1/Títulos, Listas and More,
   with shortcuts, hover highlight and Escape/outside-click dismissal.
+- **Save warning panel:** custom dark Windows 11-style ContentDialog overlay (dimmed background,
+  rounded panel, wrapped Portuguese prompt, `Guardar` accent button, `Não guardar`, `Cancelar`;
+  mouse hover/click and Enter/Esc support) replaces native MessageBox.
 - **Parity + icon:** embedded Notepad icon resource (window/taskbar/title strip), custom
   798x784 extended dark frame, rounded active tab, scroll arrows, add-tab, caption buttons
   with resizing/snap support, Portuguese menu/toolbar (Ficheiro/Editar/Ver/H1/list/B/I/...),

@@ -687,6 +687,7 @@ static void ensure_tab_visible(void);
 static void scroll_to_caret(Tab* t);
 static int S(int dip);
 static int S10(int tenths);
+static int ask_save_changes_panel(const wchar_t* tabTitle);
 static void set_title_basename(Tab* t) {
     if (!t->path[0]) { wcopy(t->title, L"Sem título", TITLE_CAP); return; }
     const wchar_t* base = t->path;
@@ -897,6 +898,7 @@ typedef struct Gfx {
     HFONT ui14italic;
     HFONT ui16semi;
     HFONT ui18semi;
+    HFONT ui20semi;
     HFONT ui12bold;
     HICON icon20;
     HDC atlasDC;
@@ -919,6 +921,10 @@ static int g_zoom = 100;
 static int g_menuOpen = 0;
 static int g_menuHover = -1;
 static int g_dragging = 0;
+static int g_dlgActive = 0;
+static int g_dlgResult = 0;
+static int g_dlgHover = -1;
+static wchar_t g_dlgName[TITLE_CAP];
 
 static u32 blend_pixel(u32 fg, u32 bg, u32 a) {
     if (a == 255) return fg;
@@ -946,6 +952,7 @@ static void gfx_init(void) {
     gfx.ui14italic = CreateFontW(h14, 0, 0, 0, FW_NORMAL, 1, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI Variable Text");
     gfx.ui16semi = CreateFontW(-MulDiv(16, g_dpi, 96), 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI Variable Text Semibold");
     gfx.ui18semi = CreateFontW(-MulDiv(18, g_dpi, 96), 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI Variable Text Semibold");
+    gfx.ui20semi = CreateFontW(-MulDiv(20, g_dpi, 96), 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI Variable Text Semibold");
     gfx.ui12bold = CreateFontW(h12, 0, 0, 0, FW_BOLD, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI Variable Text");
     gfx.icon20 = (HICON)LoadImageW(g_inst, MAKEINTRESOURCEW(1), IMAGE_ICON, MulDiv(16, g_dpi, 96), MulDiv(16, g_dpi, 96), LR_DEFAULTCOLOR);
     HGDIOBJ old = SelectObject(gfx.scratchDC, gfx.font);
@@ -1341,13 +1348,7 @@ static void close_tab(int idx) {
     if (idx < 0 || idx >= g_tabCount) return;
     Tab* t = &g_tabs[idx];
     if (t->dirty) {
-        wchar_t msg[TITLE_CAP + 120];
-        int i = 0;
-        const wchar_t* pre = L"Do you want to save changes to ";
-        for (const wchar_t* p = pre; *p; p++) msg[i++] = *p;
-        for (const wchar_t* p = t->title; *p && i < TITLE_CAP + 60; p++) msg[i++] = *p;
-        msg[i++] = L'?'; msg[i] = 0;
-        int r = MessageBoxW(g_hwnd, msg, L"Notepad", MB_YESNOCANCEL | MB_ICONWARNING);
+        int r = ask_save_changes_panel(t->title);
         if (r == IDCANCEL) return;
         if (r == IDYES) { if (!tab_save(t, 0)) return; }
     }
@@ -1826,6 +1827,169 @@ static void draw_menu_popup(void) {
     }
 }
 
+static void fill_round_rect(int x, int y, int w, int h, int r, u32 col) {
+    if (r * 2 > w) r = w / 2;
+    if (r * 2 > h) r = h / 2;
+    for (int j = 0; j < h; j++) {
+        int inset = 0;
+        if (j < r) {
+            int dy = r - j;
+            inset = r - isqrt_small(r * r - dy * dy);
+        } else if (j >= h - r) {
+            int dy = j - (h - r) + 1;
+            if (dy > r) dy = r;
+            inset = r - isqrt_small(r * r - dy * dy);
+        }
+        fill_rect(x + inset, y + j, w - 2 * inset, 1, col);
+    }
+}
+
+static const wchar_t* dlg_btn_labels[3] = { L"Guardar", L"Não guardar", L"Cancelar" };
+
+static void dialog_rects(int* ox, int* oy, int* ow, int* oh, int bx[3], int bw[3], int* by, int* bh) {
+    int w = S(400);
+    if (w > g_contentW - S(32)) w = g_contentW - S(32);
+    if (w < S(260)) w = S(260);
+    int h = S(184);
+    if (h > g_contentH - S(32)) h = g_contentH - S(32);
+    int x = g_ox + (g_contentW - w) / 2;
+    int y = (g_contentH - h) / 2;
+    *ox = x; *oy = y; *ow = w; *oh = h;
+    int pad = S(24), gap = S(8);
+    int btnH = S(32);
+    *by = y + h - pad - btnH;
+    *bh = btnH;
+    int total = 0;
+    for (int i = 0; i < 3; i++) {
+        int tw = text_width_w(gfx.ui14, dlg_btn_labels[i], (int)wlen(dlg_btn_labels[i]));
+        bw[i] = tw + S(28);
+        if (bw[i] < S(72)) bw[i] = S(72);
+        total += bw[i];
+    }
+    total += gap * 2;
+    int cur = x + w - pad;
+    for (int i = 2; i >= 0; i--) {
+        bx[i] = cur - bw[i];
+        cur = bx[i] - gap;
+    }
+}
+
+static int dialog_hit_button(int mx, int my) {
+    int x, y, w, h, bx[3], bw[3], by, bh;
+    dialog_rects(&x, &y, &w, &h, bx, bw, &by, &bh);
+    if (my < by || my >= by + bh) return -1;
+    for (int i = 0; i < 3; i++) if (mx >= bx[i] && mx < bx[i] + bw[i]) return i;
+    return -1;
+}
+
+static int dialog_wrap(HFONT f, const wchar_t* s, int maxW, wchar_t out[4][TITLE_CAP + 80], int maxLines) {
+    int lines = 0;
+    const wchar_t* p = s;
+    while (*p && lines < maxLines) {
+        wchar_t cur[TITLE_CAP + 80];
+        int cl = 0;
+        int lastSpaceBreak = -1;
+        while (*p && *p != L'\n') {
+            if (*p == L' ') { lastSpaceBreak = cl; p++; if (cl == 0) continue; }
+            const wchar_t* ws = p;
+            while (*p && *p != L' ' && *p != L'\n') p++;
+            int wl = (int)(p - ws);
+            wchar_t cand[TITLE_CAP + 80];
+            int cn = 0;
+            for (int i = 0; i < cl; i++) cand[cn++] = cur[i];
+            if (cl > 0) cand[cn++] = L' ';
+            for (int i = 0; i < wl && cn < TITLE_CAP + 78; i++) cand[cn++] = ws[i];
+            cand[cn] = 0;
+            if (cl > 0 && text_width_w(f, cand, cn) > maxW) {
+                cur[cl] = 0;
+                for (int i = 0; i <= cl; i++) out[lines][i] = cur[i];
+                lines++;
+                cl = 0;
+                if (lines >= maxLines) break;
+                for (int i = 0; i < wl && cl < TITLE_CAP + 78; i++) cur[cl++] = ws[i];
+            } else {
+                if (cl > 0 && cl < TITLE_CAP + 78) cur[cl++] = L' ';
+                for (int i = 0; i < wl && cl < TITLE_CAP + 78; i++) cur[cl++] = ws[i];
+            }
+        }
+        if (cl > 0 && lines < maxLines) {
+            cur[cl] = 0;
+            for (int i = 0; i <= cl; i++) out[lines][i] = cur[i];
+            lines++;
+        } else if (cl == 0 && *p == L'\n') {
+            out[lines][0] = 0; lines++;
+        }
+        if (*p == L'\n') p++;
+        (void)lastSpaceBreak;
+    }
+    return lines;
+}
+
+static void draw_dialog(void) {
+    int W = g_width, H = g_height;
+    /* smoke layer */
+    u32 inv = 255 - 102;
+    for (int i = 0; i < W * H; i++) {
+        u32 p = gfx.bits[i];
+        u32 r = (p >> 16) & 0xFF, g = (p >> 8) & 0xFF, b = p & 0xFF;
+        r = (r * inv) / 255; g = (g * inv) / 255; b = (b * inv) / 255;
+        gfx.bits[i] = (r << 16) | (g << 8) | b;
+    }
+    int x, y, w, h, bx[3], bw[3], by, bh;
+    dialog_rects(&x, &y, &w, &h, bx, bw, &by, &bh);
+    int rad = S(8);
+    fill_round_rect(x - 1, y - 1, w + 2, h + 2, rad + 1, PX(0x3D, 0x3D, 0x3D));
+    fill_round_rect(x, y, w, h, rad, PX(0x2C, 0x2C, 0x2C));
+    int pad = S(24);
+    gdi_text(gfx.ui20semi, x + pad, y + pad, L"Guardar alterações", PX(0xFF, 0xFF, 0xFF), x, y, x + w, y + h);
+    wchar_t msg[TITLE_CAP + 100]; int mn = 0;
+    wappend(msg, &mn, L"Quer guardar as alterações a ");
+    for (const wchar_t* q = g_dlgName; *q && mn < TITLE_CAP + 80; q++) msg[mn++] = *q;
+    msg[mn++] = L'?'; msg[mn] = 0;
+    wchar_t lines[4][TITLE_CAP + 80];
+    int nl = dialog_wrap(gfx.ui14, msg, w - 2 * pad, lines, 4);
+    int lineH = S(20);
+    int my = y + pad + S(42);
+    for (int i = 0; i < nl; i++) {
+        gdi_text(gfx.ui14, x + pad, my, lines[i], PX(0xE1, 0xE1, 0xE1), x, y, x + w, y + h);
+        my += lineH;
+    }
+    for (int i = 0; i < 3; i++) {
+        u32 bg = (i == 0) ? PX(0x60, 0xCD, 0xFF) : PX(0x33, 0x33, 0x33);
+        u32 fg = (i == 0) ? PX(0x00, 0x00, 0x00) : PX(0xFF, 0xFF, 0xFF);
+        if (i == g_dlgHover) {
+            bg = (i == 0) ? PX(0x7C, 0xD6, 0xFF) : PX(0x3D, 0x3D, 0x3D);
+        }
+        fill_round_rect(bx[i], by, bw[i], bh, S(4), bg);
+        int tw = text_width_w(gfx.ui14, dlg_btn_labels[i], (int)wlen(dlg_btn_labels[i]));
+        int tx = bx[i] + (bw[i] - tw) / 2;
+        gdi_text(gfx.ui14, tx, by + S(6), dlg_btn_labels[i], fg, bx[i], by, bx[i] + bw[i], by + bh);
+    }
+}
+
+static int ask_save_changes_panel(const wchar_t* tabTitle) {
+    wcopy(g_dlgName, tabTitle, TITLE_CAP);
+    g_dlgActive = 1;
+    g_dlgResult = 0;
+    g_dlgHover = -1;
+    redraw();
+    UpdateWindow(g_hwnd);
+    MSG msg;
+    while (g_dlgResult == 0) {
+        if (GetMessageW(&msg, 0, 0, 0) <= 0) {
+            PostQuitMessage((int)msg.wParam);
+            break;
+        }
+        TranslateMessage(&msg);
+        DispatchMessageW(&msg);
+    }
+    int r = g_dlgResult ? g_dlgResult : IDCANCEL;
+    g_dlgActive = 0;
+    g_dlgHover = -1;
+    redraw();
+    return r;
+}
+
 static void render_frame(void) {
     if (!gfx.bits) return;
     int W = g_width, H = g_height, ox = g_ox;
@@ -2029,6 +2193,7 @@ static void render_frame(void) {
         gdi_text(gfx.ui12, ox + S10(5160) + 1, stTextY, L"UTF-8", cStatus, ox, stTop, ox + g_contentW, g_editorBottom + g_statusH + 4);
     }
     draw_menu_popup();
+    if (g_dlgActive) draw_dialog();
     GdiFlush();
 }
 
@@ -2413,6 +2578,38 @@ static void load_active_after_show(void) {
 }
 
 static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    if (g_dlgActive && msg != WM_PAINT) {
+        switch (msg) {
+        case WM_MOUSEMOVE: {
+            int mx = (short)(lp & 0xFFFF), my = (short)((lp >> 16) & 0xFFFF);
+            int hov = dialog_hit_button(mx, my);
+            if (hov != g_dlgHover) { g_dlgHover = hov; redraw(); }
+            return 0;
+        }
+        case WM_LBUTTONDOWN: {
+            int mx = (short)(lp & 0xFFFF);
+            int my = (short)((lp >> 16) & 0xFFFF);
+            int b = dialog_hit_button(mx, my);
+            if (b == 0) { g_dlgResult = IDYES; PostMessageW(hwnd, WM_NULL, 0, 0); }
+            else if (b == 1) { g_dlgResult = IDNO; PostMessageW(hwnd, WM_NULL, 0, 0); }
+            else if (b == 2) { g_dlgResult = IDCANCEL; PostMessageW(hwnd, WM_NULL, 0, 0); }
+            return 0;
+        }
+        case WM_LBUTTONUP:
+        case WM_LBUTTONDBLCLK:
+        case WM_MOUSEWHEEL:
+            return 0;
+        case WM_KEYDOWN:
+            if (wp == VK_RETURN) { g_dlgResult = IDYES; PostMessageW(hwnd, WM_NULL, 0, 0); }
+            else if (wp == VK_ESCAPE) { g_dlgResult = IDCANCEL; PostMessageW(hwnd, WM_NULL, 0, 0); }
+            return 0;
+        case WM_CHAR:
+            return 0;
+        case WM_CLOSE:
+            g_dlgResult = IDCANCEL; PostMessageW(hwnd, WM_NULL, 0, 0);
+            return 0;
+        }
+    }
     switch (msg) {
     case WM_CREATE:
         g_hwnd = hwnd;
@@ -2675,13 +2872,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             for (int i = 0; i < g_tabCount; i++) {
                 Tab* t = &g_tabs[i];
                 if (!t->dirty) continue;
-                wchar_t msg[TITLE_CAP + 120];
-                int mi = 0;
-                const wchar_t* pre = L"Do you want to save changes to ";
-                for (const wchar_t* p = pre; *p; p++) msg[mi++] = *p;
-                for (const wchar_t* p = t->title; *p && mi < TITLE_CAP + 60; p++) msg[mi++] = *p;
-                msg[mi++] = L'?'; msg[mi] = 0;
-                int r = MessageBoxW(hwnd, msg, L"Notepad", MB_YESNOCANCEL | MB_ICONWARNING);
+                int r = ask_save_changes_panel(t->title);
                 if (r == IDCANCEL) return 0;
                 if (r == IDYES) {
                     int prev = g_active;
