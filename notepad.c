@@ -905,6 +905,7 @@ typedef struct Gfx {
     int ch;
     int lineH;
     int glyphTop;
+    int caretH;
     HDC scratchDC;
 } Gfx;
 static Gfx gfx;
@@ -956,6 +957,7 @@ static void gfx_init(void) {
     gfx.ch = tm.tmHeight + MulDiv(3, g_dpi, 96);
     if (gfx.ch < tm.tmHeight) gfx.ch = tm.tmHeight;
     gfx.glyphTop = (gfx.ch - tm.tmHeight) / 2;
+    gfx.caretH = tm.tmHeight;
     gfx.lineH = gfx.ch;
     g_cw = gfx.cw; g_lineH = gfx.ch;
     SelectObject(gfx.scratchDC, old);
@@ -1052,7 +1054,7 @@ static void rebuild_editor_font(void) {
     if (gfx.alpha) xfree(gfx.alpha);
     HFONT oldf = gfx.font;
     gfx.alpha = na; gfx.font = nf; g_editorFont = nf;
-    gfx.cw = cw; gfx.ch = ch; gfx.lineH = ch; gfx.glyphTop = glyphTop;
+    gfx.cw = cw; gfx.ch = ch; gfx.lineH = ch; gfx.glyphTop = glyphTop; gfx.caretH = tm.tmHeight;
     g_cw = cw; g_lineH = ch;
     if (oldf) DeleteObject(oldf);
 }
@@ -1989,7 +1991,7 @@ static void render_frame(void) {
                     if (visBytes > dispLen) visBytes = dispLen;
                     cxp = padL + (int)visBytes * g_cw;
                 }
-                fill_rect(cxp, y, 2, g_lineH, cText);
+                fill_rect(cxp, y + gfx.glyphTop, 1, gfx.caretH, cText);
             }
             y += g_lineH;
             if (next >= t->pt.total) break;
