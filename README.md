@@ -1,0 +1,25 @@
+# Native Notepad
+
+Smallest/fastest standalone Win32 Notepad replacement.
+
+- **Language:** no-CRT C (`cl /NODEFAULTLIB`, entry point `entry`, links only `kernel32.lib`,
+  `user32.lib`, `gdi32.lib`; `comdlg32.dll` loaded lazily for Open/Save As).
+- **Renderer:** CPU ASCII glyph atlas + `CreateDIBSection` 32-bit backbuffer, single `BitBlt`
+  per paint; `ExtTextOutW` fallback for non-ASCII UTF-8.
+- **Text buffer:** B-tree piece tree with SIMD (`SSE2`) lazy newline counting/finding and typing
+  coalescing in the append buffer.
+- **Files:** `ReadFile` under 2 MB, `MapViewOfFile` for large files; newline detection is a
+  lazy 64 KB prefix scan.
+- **Startup:** `PerMonitorV2` manifest, `GetCommandLineW` custom parser (`-z` skips IFEO
+  `notepad.exe` token), window shown before active-file I/O, DWM dark titlebar loaded lazily.
+- **Editing:** tabs, new/open/save/save as/close, undo/redo, selection, clipboard copy/cut/paste,
+  arrows/home/end/page keys, mouse click, wheel scroll, status bar (Ln/Col/chars/encoding/EOL),
+  dirty title, and a minimal lazy session file.
+- **Parity + icon:** embedded Notepad icon resource (window/taskbar/title strip), custom
+  798x784 extended dark frame, rounded active tab, scroll arrows, add-tab, caption buttons
+  with resizing/snap support, Portuguese menu/toolbar (Ficheiro/Editar/Ver/H1/list/B/I/...),
+  calibrated editor padding/line metrics and status bar separators/items at 125% DPI.
+
+Build: `cmd /c native-notepad\build.bat` → `native-notepad\notepad.exe` (~52 KB).
+
+Current status: core editor/rendering is working; session/tab polish can be extended later.

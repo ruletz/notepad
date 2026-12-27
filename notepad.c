@@ -1,0 +1,2410 @@
+/*
+ * Native Notepad - no-CRT Win32 Notepad replacement.
+ * Build: see build.bat (MSVC cl, /NODEFAULTLIB, kernel32/user32/gdi32 only).
+ */
+#define _WIN32_WINNT 0x0A00
+#ifndef UNICODE
+#define UNICODE
+#endif
+#ifndef _UNICODE
+#define _UNICODE
+#endif
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <commdlg.h>
+#include <emmintrin.h>
+
+typedef unsigned char u8;
+typedef unsigned short u16;
+typedef unsigned int u32;
+typedef int i32;
+typedef unsigned long long u64;
+
+/* ---------------- tiny C runtime helpers (no CRT) ---------------- */
+void* __cdecl memcpy(void* d, const void* s, size_t n) {
+    u8* a = (u8*)d; const u8* b = (const u8*)s;
+    while (n--) *a++ = *b++;
+    return d;
+}
+void* __cdecl memset(void* d, int c, size_t n) {
+    u8* a = (u8*)d;
+    while (n--) *a++ = (u8)c;
+    return d;
+}
+int __cdecl memcmp(const void* a, const void* b, size_t n) {
+    const u8* x = (const u8*)a; const u8* y = (const u8*)b;
+    while (n--) { if (*x != *y) return (int)*x - (int)*y; x++; y++; }
+    return 0;
+}
+static void* memmove_(void* d, const void* s, size_t n) {
+    u8* a = (u8*)d; const u8* b = (const u8*)s;
+    if (a < b) { while (n--) *a++ = *b++; }
+    else { a += n; b += n; while (n--) *--a = *--b; }
+    return d;
+}
+
+static void* xalloc(size_t n) {
+    if (!n) n = 1;
+    return HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, n);
+}
+static void* xrealloc(void* p, size_t n) {
+    if (!n) n = 1;
+    if (!p) return HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, n);
+    return HeapReAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, p, n);
+}
+static void xfree(void* p) { if (p) HeapFree(GetProcessHeap(), 0, p); }
+
+static u32 slen(const char* s) { u32 n = 0; while (s[n]) n++; return n; }
+static u32 wlen(const wchar_t* s) { u32 n = 0; while (s[n]) n++; return n; }
+static void wcopy(wchar_t* d, const wchar_t* s, u32 cap) {
+    u32 i = 0; if (!cap) return;
+    while (i + 1 < cap && s[i]) { d[i] = s[i]; i++; }
+    d[i] = 0;
+}
+static void acopy(char* d, const char* s, u32 cap) {
+    u32 i = 0; if (!cap) return;
+    while (i + 1 < cap && s[i]) { d[i] = s[i]; i++; }
+    d[i] = 0;
+}
+
+static int utf8_decode(const u8* s, u32 n, const u8** next, u32* cp) {
+    if (!n) { *next = s; *cp = 0; return 0; }
+    u8 c = s[0];
+    if (c < 0x80) { *next = s + 1; *cp = c; return 1; }
+    if ((c & 0xE0) == 0xC0 && n >= 2) { *next = s + 2; *cp = ((u32)(c & 0x1F) << 6) | (s[1] & 0x3F); return 2; }
+    if ((c & 0xF0) == 0xE0 && n >= 3) { *next = s + 3; *cp = ((u32)(c & 0x0F) << 12) | ((u32)(s[1] & 0x3F) << 6) | (s[2] & 0x3F); return 3; }
+    if ((c & 0xF8) == 0xF0 && n >= 4) { *next = s + 4; *cp = ((u32)(c & 0x07) << 18) | ((u32)(s[1] & 0x3F) << 12) | ((u32)(s[2] & 0x3F) << 6) | (s[3] & 0x3F); return 4; }
+    *next = s + 1; *cp = 0xFFFD; return 1;
+}
+static u32 utf8_encode(u32 cp, u8* out) {
+    if (cp < 0x80) { out[0] = (u8)cp; return 1; }
+    if (cp < 0x800) { out[0] = (u8)(0xC0 | (cp >> 6)); out[1] = (u8)(0x80 | (cp & 0x3F)); return 2; }
+    if (cp < 0x10000) { out[0] = (u8)(0xE0 | (cp >> 12)); out[1] = (u8)(0x80 | ((cp >> 6) & 0x3F)); out[2] = (u8)(0x80 | (cp & 0x3F)); return 3; }
+    out[0] = (u8)(0xF0 | (cp >> 18)); out[1] = (u8)(0x80 | ((cp >> 12) & 0x3F)); out[2] = (u8)(0x80 | ((cp >> 6) & 0x3F)); out[3] = (u8)(0x80 | (cp & 0x3F)); return 4;
+}
+
+/* ---------------- SIMD lazy newline helpers ---------------- */
+static u32 popcount32(u32 v) {
+    v = v - ((v >> 1) & 0x55555555u);
+    v = (v & 0x33333333u) + ((v >> 2) & 0x33333333u);
+    return (((v + (v >> 4)) & 0x0F0F0F0Fu) * 0x01010101u) >> 24;
+}
+static u32 count_nl(const u8* p, u32 n) {
+    u32 c = 0; u32 i = 0;
+    __m128i nl = _mm_set1_epi8('\n');
+    for (; i + 16 <= n; i += 16) {
+        __m128i v = _mm_loadu_si128((const __m128i*)(p + i));
+        int m = _mm_movemask_epi8(_mm_cmpeq_epi8(v, nl));
+        c += popcount32((u32)m);
+    }
+    for (; i < n; i++) if (p[i] == '\n') c++;
+    return c;
+}
+static u32 find_nl(const u8* p, u32 n) {
+    u32 i = 0;
+    __m128i nl = _mm_set1_epi8('\n');
+    for (; i + 16 <= n; i += 16) {
+        __m128i v = _mm_loadu_si128((const __m128i*)(p + i));
+        int m = _mm_movemask_epi8(_mm_cmpeq_epi8(v, nl));
+        if (m) { u32 j = 0; while (!((m >> j) & 1)) j++; return i + j; }
+    }
+    for (; i < n; i++) if (p[i] == '\n') return i;
+    return n;
+}
+
+/* ---------------- B-Tree Piece Tree ---------------- */
+#define PT_MAX 16
+#define SRC_ORIG 0
+#define SRC_APP 1
+
+typedef struct Piece {
+    u32 start;
+    u32 len;
+    u32 nl;
+    u8 src;
+    u8 nlKnown;
+    u8 pad[2];
+} Piece;
+
+typedef struct Node {
+    u8 leaf;
+    u8 nlValid;
+    u16 n;
+    u32 bytes;
+    u32 nl;
+    struct Node* ch[PT_MAX];
+    Piece pcs[PT_MAX];
+} Node;
+
+typedef struct PT {
+    Node* root;
+    const u8* orig;
+    u32 origLen;
+    u8* app;
+    u32 appLen;
+    u32 appCap;
+    u32 total;
+} PT;
+
+static Node* node_new(void) { return (Node*)xalloc(sizeof(Node)); }
+static const u8* piece_ptr(PT* pt, const Piece* pc) {
+    return (pc->src == SRC_APP ? pt->app : pt->orig) + pc->start;
+}
+static u32 piece_nl(PT* pt, Piece* pc) {
+    if (!pc->nlKnown) {
+        pc->nl = count_nl(piece_ptr(pt, pc), pc->len);
+        pc->nlKnown = 1;
+    }
+    return pc->nl;
+}
+static void node_recalc(Node* n) {
+    u32 b = 0;
+    if (n->leaf) {
+        for (u32 i = 0; i < n->n; i++) b += n->pcs[i].len;
+    } else {
+        for (u32 i = 0; i < n->n; i++) b += n->ch[i]->bytes;
+    }
+    n->bytes = b;
+    n->nlValid = 0;
+}
+static u32 node_nl(PT* pt, Node* n) {
+    if (n->nlValid) return n->nl;
+    u32 s = 0;
+    if (n->leaf) {
+        for (u32 i = 0; i < n->n; i++) s += piece_nl(pt, &n->pcs[i]);
+    } else {
+        for (u32 i = 0; i < n->n; i++) s += node_nl(pt, n->ch[i]);
+    }
+    n->nl = s;
+    n->nlValid = 1;
+    return s;
+}
+
+static void insert_rec(PT* pt, Node* n, u32 pos, Piece np, Node** rightOut) {
+    (void)pt;
+    *rightOut = 0;
+    if (n->leaf) {
+        Piece tmp[PT_MAX * 2 + 2];
+        u32 cnt = 0, cum = 0;
+        int inserted = 0;
+        for (u32 i = 0; i < n->n; i++) {
+            Piece pc = n->pcs[i];
+            if (!inserted && pos < cum + pc.len) {
+                if (pos > cum) {
+                    Piece l = pc, r = pc;
+                    l.len = pos - cum; l.nlKnown = 0;
+                    r.start = pc.start + l.len; r.len = pc.len - l.len; r.nlKnown = 0;
+                    tmp[cnt++] = l;
+                    tmp[cnt++] = np;
+                    tmp[cnt++] = r;
+                } else {
+                    tmp[cnt++] = np;
+                    tmp[cnt++] = pc;
+                }
+                inserted = 1;
+            } else if (!inserted && pos == cum + pc.len) {
+                tmp[cnt++] = pc;
+                tmp[cnt++] = np;
+                inserted = 1;
+            } else {
+                tmp[cnt++] = pc;
+            }
+            cum += pc.len;
+        }
+        if (!inserted) tmp[cnt++] = np;
+        if (cnt > PT_MAX) {
+            u32 left = cnt / 2;
+            Node* r = node_new();
+            r->leaf = 1;
+            r->n = (u16)(cnt - left);
+            for (u32 i = 0; i < r->n; i++) r->pcs[i] = tmp[left + i];
+            n->n = (u16)left;
+            for (u32 i = 0; i < n->n; i++) n->pcs[i] = tmp[i];
+            node_recalc(n); node_recalc(r);
+            *rightOut = r;
+        } else {
+            n->n = (u16)cnt;
+            for (u32 i = 0; i < cnt; i++) n->pcs[i] = tmp[i];
+            node_recalc(n);
+        }
+        return;
+    }
+    u32 cum = 0, idx = 0;
+    if (n->n == 0) { idx = 0; }
+    else {
+        idx = n->n - 1;
+        for (u32 i = 0; i < n->n; i++) {
+            if (pos <= cum + n->ch[i]->bytes) { idx = i; break; }
+            cum += n->ch[i]->bytes;
+        }
+    }
+    Node* r = 0;
+    insert_rec(pt, n->ch[idx], pos - cum, np, &r);
+    if (r) {
+        for (u32 i = n->n; i > idx + 1; i--) n->ch[i] = n->ch[i - 1];
+        n->ch[idx + 1] = r;
+        n->n++;
+        if (n->n > PT_MAX) {
+            u32 left = n->n / 2;
+            Node* nr = node_new();
+            nr->leaf = 0;
+            nr->n = (u16)(n->n - left);
+            for (u32 i = 0; i < nr->n; i++) nr->ch[i] = n->ch[left + i];
+            n->n = (u16)left;
+            node_recalc(n); node_recalc(nr);
+            *rightOut = nr;
+        } else node_recalc(n);
+    } else node_recalc(n);
+}
+
+static void pt_insert(PT* pt, u32 pos, Piece np) {
+    if (!pt->root) pt->root = node_new();
+    if (pos > pt->total) pos = pt->total;
+    Node* r = 0;
+    Node* root = pt->root;
+    if (root->n == PT_MAX && root->leaf) {
+        /* split root leaf proactively to keep insert_rec simple */
+        Node* nr = node_new(); nr->leaf = 1;
+        u32 left = root->n / 2;
+        nr->n = (u16)(root->n - left);
+        for (u32 i = 0; i < nr->n; i++) nr->pcs[i] = root->pcs[left + i];
+        root->n = (u16)left;
+        node_recalc(root); node_recalc(nr);
+        Node* top = node_new(); top->leaf = 0; top->n = 2; top->ch[0] = root; top->ch[1] = nr; node_recalc(top);
+        pt->root = top;
+    }
+    insert_rec(pt, pt->root, pos, np, &r);
+    if (r) {
+        Node* top = node_new(); top->leaf = 0; top->n = 2; top->ch[0] = pt->root; top->ch[1] = r; node_recalc(top);
+        pt->root = top;
+    }
+    pt->total += np.len;
+}
+
+static void delete_leaf(Node* n, u32 start, u32 end, u32 base) {
+    Piece tmp[PT_MAX * 2 + 2];
+    u32 cnt = 0, cum = 0;
+    for (u32 i = 0; i < n->n; i++) {
+        Piece pc = n->pcs[i];
+        u32 s = base + cum, e = s + pc.len;
+        cum += pc.len;
+        if (e <= start || s >= end) { tmp[cnt++] = pc; continue; }
+        if (s < start) {
+            Piece l = pc; l.len = start - s; l.nlKnown = 0; tmp[cnt++] = l;
+        }
+        if (e > end) {
+            u32 cut = (end > s) ? (end - s) : 0;
+            Piece r = pc; r.start = pc.start + cut; r.len = e - end; r.nlKnown = 0; tmp[cnt++] = r;
+        }
+    }
+    n->n = (u16)cnt;
+    for (u32 i = 0; i < cnt; i++) n->pcs[i] = tmp[i];
+    node_recalc(n);
+}
+
+static void delete_rec(PT* pt, Node* n, u32 start, u32 end, u32 base) {
+    (void)pt;
+    if (n->leaf) { delete_leaf(n, start, end, base); return; }
+    u32 cum = 0;
+    Node* keep[PT_MAX];
+    u32 out = 0;
+    for (u32 i = 0; i < n->n; i++) {
+        Node* ch = n->ch[i];
+        u32 cs = base + cum, ce = cs + ch->bytes;
+        cum += ch->bytes;
+        if (!(ce <= start || cs >= end)) delete_rec(pt, ch, start, end, cs);
+        if (ch->bytes > 0 || !ch->leaf) keep[out++] = ch;
+    }
+    n->n = (u16)out;
+    for (u32 i = 0; i < out; i++) n->ch[i] = keep[i];
+    node_recalc(n);
+}
+
+static void pt_delete(PT* pt, u32 start, u32 end) {
+    if (!pt->root || start >= end) return;
+    if (end > pt->total) end = pt->total;
+    if (start >= end) return;
+    delete_rec(pt, pt->root, start, end, 0);
+    if (!pt->root->leaf) {
+        while (!pt->root->leaf && pt->root->n == 1) {
+            Node* old = pt->root;
+            pt->root = old->ch[0];
+            xfree(old);
+        }
+        if (!pt->root->leaf && pt->root->n == 0) {
+            Node* old = pt->root;
+            pt->root = node_new();
+            xfree(old);
+        }
+    }
+    pt->total = pt->root->bytes;
+}
+
+static u32 app_append(PT* pt, const u8* data, u32 len) {
+    u32 old = pt->appLen;
+    if (pt->appLen + len > pt->appCap) {
+        u32 nc = pt->appCap ? pt->appCap : 4096;
+        while (nc < pt->appLen + len) nc *= 2;
+        pt->app = (u8*)xrealloc(pt->app, nc);
+        pt->appCap = nc;
+    }
+    memcpy(pt->app + old, data, len);
+    pt->appLen += len;
+    return old;
+}
+
+static int extend_rec(Node* n, u32 pos, u32 oldAppLen, u32 addLen, u32 base) {
+    if (n->leaf) {
+        u32 cum = 0;
+        for (u32 i = 0; i < n->n; i++) {
+            Piece* pc = &n->pcs[i];
+            u32 s = base + cum, e = s + pc->len;
+            cum += pc->len;
+            if (e == pos && pc->src == SRC_APP && pc->start + pc->len == oldAppLen) {
+                pc->len += addLen;
+                pc->nlKnown = 0;
+                node_recalc(n);
+                return 1;
+            }
+            if (s >= pos) break;
+        }
+        return 0;
+    }
+    u32 cum = 0;
+    for (u32 i = 0; i < n->n; i++) {
+        Node* ch = n->ch[i];
+        u32 cs = base + cum, ce = cs + ch->bytes;
+        cum += ch->bytes;
+        if (pos >= cs && pos <= ce) {
+            if (extend_rec(ch, pos, oldAppLen, addLen, cs)) {
+                node_recalc(n);
+                return 1;
+            }
+            if (pos < ce) break;
+        }
+    }
+    return 0;
+}
+
+static void pt_init(PT* pt, const u8* orig, u32 origLen) {
+    memset(pt, 0, sizeof(*pt));
+    pt->orig = orig;
+    pt->origLen = origLen;
+    pt->root = node_new();
+    pt->root->leaf = 1;
+    if (origLen) {
+        pt->root->pcs[0].start = 0;
+        pt->root->pcs[0].len = origLen;
+        pt->root->pcs[0].src = SRC_ORIG;
+        pt->root->pcs[0].nlKnown = 0;
+        pt->root->n = 1;
+        node_recalc(pt->root);
+        pt->total = origLen;
+    }
+}
+
+static void pt_replace(PT* pt, u32 pos, u32 delLen, const u8* ins, u32 insLen) {
+    if (delLen) pt_delete(pt, pos, pos + delLen);
+    if (insLen) {
+        u32 oldApp = pt->appLen;
+        u32 start = app_append(pt, ins, insLen);
+        if (!extend_rec(pt->root, pos, oldApp, insLen, 0)) {
+            Piece np;
+            np.start = start; np.len = insLen; np.nl = 0; np.src = SRC_APP; np.nlKnown = 0; np.pad[0] = np.pad[1] = 0;
+            pt_insert(pt, pos, np);
+        } else {
+            pt->total += insLen;
+        }
+    }
+}
+
+static void pt_copy_rec(PT* pt, Node* n, u32 base, u32 start, u32 end, u8* dst, u32* written) {
+    u32 nEnd = base + n->bytes;
+    if (end <= base || start >= nEnd) return;
+    if (n->leaf) {
+        u32 cum = 0;
+        for (u32 i = 0; i < n->n; i++) {
+            Piece* pc = &n->pcs[i];
+            u32 s = base + cum, e = s + pc->len;
+            cum += pc->len;
+            if (e <= start) continue;
+            if (s >= end) break;
+            u32 a = start > s ? start : s;
+            u32 b = end < e ? end : e;
+            u32 len = b - a;
+            memcpy(dst + *written, piece_ptr(pt, pc) + (a - s), len);
+            *written += len;
+            if (e >= end) break;
+        }
+    } else {
+        u32 cum = 0;
+        for (u32 i = 0; i < n->n; i++) {
+            Node* ch = n->ch[i];
+            pt_copy_rec(pt, ch, base + cum, start, end, dst, written);
+            cum += ch->bytes;
+            if (base + cum >= end) break;
+        }
+    }
+}
+static void pt_copy(PT* pt, u32 start, u32 len, u8* dst) {
+    u32 w = 0;
+    if (!len || !pt->root) return;
+    pt_copy_rec(pt, pt->root, 0, start, start + len, dst, &w);
+}
+
+typedef struct LineScan {
+    u32 offset;
+    u8* out;
+    u32 cap;
+    u32 stored;
+    u32 lineLen;
+    u32 next;
+    int found;
+} LineScan;
+
+static void line_rec(PT* pt, Node* n, u32 base, LineScan* st) {
+    if (st->found) return;
+    u32 nEnd = base + n->bytes;
+    if (st->offset >= nEnd) return;
+    if (n->leaf) {
+        u32 cum = 0;
+        for (u32 i = 0; i < n->n; i++) {
+            Piece* pc = &n->pcs[i];
+            u32 s = base + cum, e = s + pc->len;
+            cum += pc->len;
+            if (e <= st->offset) continue;
+            u32 a = st->offset > s ? st->offset : s;
+            const u8* p = piece_ptr(pt, pc) + (a - s);
+            u32 avail = e - a;
+            u32 idx = find_nl(p, avail);
+            if (idx < avail) {
+                if (st->stored < st->cap) {
+                    u32 cp = idx;
+                    if (cp > st->cap - st->stored) cp = st->cap - st->stored;
+                    memcpy(st->out + st->stored, p, cp);
+                    st->stored += cp;
+                }
+                st->lineLen += idx;
+                st->found = 1;
+                st->next = a + idx + 1;
+                return;
+            } else {
+                if (st->stored < st->cap) {
+                    u32 cp = avail;
+                    if (cp > st->cap - st->stored) cp = st->cap - st->stored;
+                    memcpy(st->out + st->stored, p, cp);
+                    st->stored += cp;
+                }
+                st->lineLen += avail;
+            }
+        }
+    } else {
+        u32 cum = 0;
+        for (u32 i = 0; i < n->n; i++) {
+            line_rec(pt, n->ch[i], base + cum, st);
+            if (st->found) return;
+            cum += n->ch[i]->bytes;
+        }
+    }
+}
+
+static void pt_next_line(PT* pt, u32 offset, u8* out, u32 cap, u32* outLen, u32* lineBytes, u32* nextOffset) {
+    LineScan st;
+    st.offset = offset; st.out = out; st.cap = cap; st.stored = 0; st.lineLen = 0;
+    st.next = pt->total; st.found = 0;
+    if (pt->root && offset < pt->total) line_rec(pt, pt->root, 0, &st);
+    if (outLen) *outLen = st.stored;
+    if (lineBytes) *lineBytes = st.lineLen;
+    if (nextOffset) *nextOffset = st.next;
+}
+
+static u32 count_prefix_rec(PT* pt, Node* n, u32 base, u32 end) {
+    u32 nEnd = base + n->bytes;
+    if (end <= base) return 0;
+    if (end >= nEnd) return node_nl(pt, n);
+    u32 sum = 0;
+    if (n->leaf) {
+        u32 cum = 0;
+        for (u32 i = 0; i < n->n; i++) {
+            Piece* pc = &n->pcs[i];
+            u32 s = base + cum, e = s + pc->len;
+            cum += pc->len;
+            if (end <= s) break;
+            if (end >= e) sum += piece_nl(pt, pc);
+            else { sum += count_nl(piece_ptr(pt, pc), end - s); break; }
+        }
+    } else {
+        u32 cum = 0;
+        for (u32 i = 0; i < n->n; i++) {
+            Node* ch = n->ch[i];
+            u32 cs = base + cum, ce = cs + ch->bytes;
+            if (end <= cs) break;
+            if (end >= ce) sum += node_nl(pt, ch);
+            else { sum += count_prefix_rec(pt, ch, cs, end); break; }
+            cum += ch->bytes;
+        }
+    }
+    return sum;
+}
+static u32 pt_nl_prefix(PT* pt, u32 end) {
+    if (!pt->root || !end) return 0;
+    if (end > pt->total) end = pt->total;
+    return count_prefix_rec(pt, pt->root, 0, end);
+}
+static u32 pt_nl_range(PT* pt, u32 start, u32 end) {
+    if (end <= start) return 0;
+    return pt_nl_prefix(pt, end) - pt_nl_prefix(pt, start);
+}
+
+static int rfind_rec(PT* pt, Node* n, u32 base, u32 before, u32* out) {
+    if (!n->bytes || base >= before) return 0;
+    if (n->leaf) {
+        u32 starts[PT_MAX];
+        u32 cum = 0;
+        for (u32 i = 0; i < n->n; i++) { starts[i] = base + cum; cum += n->pcs[i].len; }
+        for (i32 i = (i32)n->n - 1; i >= 0; i--) {
+            Piece* pc = &n->pcs[i];
+            u32 s = starts[i];
+            if (s >= before) continue;
+            u32 localEnd = before - s;
+            if (localEnd > pc->len) localEnd = pc->len;
+            const u8* p = piece_ptr(pt, pc);
+            for (u32 j = localEnd; j > 0; j--) {
+                if (p[j - 1] == '\n') { *out = s + j - 1; return 1; }
+            }
+        }
+        return 0;
+    } else {
+        u32 starts[PT_MAX];
+        u32 cum = 0;
+        for (u32 i = 0; i < n->n; i++) { starts[i] = base + cum; cum += n->ch[i]->bytes; }
+        for (i32 i = (i32)n->n - 1; i >= 0; i--) {
+            if (starts[i] >= before) continue;
+            if (rfind_rec(pt, n->ch[i], starts[i], before, out)) return 1;
+        }
+        return 0;
+    }
+}
+static u32 pt_rfind_nl(PT* pt, u32 before) {
+    u32 out = 0;
+    if (!pt->root) return 0xFFFFFFFFu;
+    if (rfind_rec(pt, pt->root, 0, before, &out)) return out;
+    return 0xFFFFFFFFu;
+}
+static u32 pt_line_start(PT* pt, u32 pos) {
+    u32 nl = pt_rfind_nl(pt, pos);
+    return nl == 0xFFFFFFFFu ? 0 : nl + 1;
+}
+/* previous line start before current line start; returns 0xFFFFFFFF if already first line */
+static u32 pt_prev_line_start(PT* pt, u32 lineStart) {
+    if (lineStart == 0) return 0xFFFFFFFFu;
+    u32 nl = pt_rfind_nl(pt, lineStart - 1);
+    return nl == 0xFFFFFFFFu ? 0 : nl + 1;
+}
+static u32 pt_line_end(PT* pt, u32 lineStart, u32* nextOut) {
+    u8 dummy[1];
+    u32 lineBytes = 0, next = pt->total;
+    u32 outLen = 0;
+    pt_next_line(pt, lineStart, dummy, 0, &outLen, &lineBytes, &next);
+    if (nextOut) *nextOut = next;
+    u32 end = lineStart + lineBytes;
+    if (end > lineStart) {
+        u8 last[1];
+        pt_copy(pt, end - 1, 1, last);
+        if (last[0] == '\r') end--;
+    }
+    return end;
+}
+
+static void pt_free_nodes(Node* n) {
+    if (!n) return;
+    if (!n->leaf) for (u32 i = 0; i < n->n; i++) pt_free_nodes(n->ch[i]);
+    xfree(n);
+}
+static void pt_free(PT* pt) {
+    if (pt->root) pt_free_nodes(pt->root);
+    if (pt->app) xfree(pt->app);
+    memset(pt, 0, sizeof(*pt));
+}
+
+/* ---------------- Tab / undo ---------------- */
+#define MAX_TABS 512
+#define MAX_UNDO 64
+#define PATH_CAP 1024
+#define TITLE_CAP 300
+
+typedef struct UndoOp {
+    u32 pos;
+    u32 delLen;
+    u32 insLen;
+    u8* del;
+    u8* ins;
+} UndoOp;
+
+typedef struct Tab {
+    PT pt;
+    const u8* origOwned; /* allocated original buffer, or 0 if mapped/none */
+    void* mapBase;
+    HANDLE mapHandle;
+    HANDLE fileHandle;
+    int loaded;
+    int dirty;
+    int missing;
+    int hasBom;
+    u32 caret;
+    u32 anchor;
+    u32 topOffset;
+    u32 enc;
+    u32 newline;
+    wchar_t path[PATH_CAP];
+    wchar_t title[TITLE_CAP];
+    UndoOp undo[MAX_UNDO];
+    UndoOp redo[MAX_UNDO];
+    int undoCount;
+    int redoCount;
+} Tab;
+
+static Tab g_tabs[MAX_TABS];
+static int g_tabCount = 0;
+static int g_active = 0;
+static int g_tabFirst = 0;
+static HWND g_hwnd = 0;
+static HINSTANCE g_inst = 0;
+static int g_dpi = 96;
+static int g_width = 0, g_height = 0;
+static int g_tabH = 0, g_statusH = 0, g_editorTop = 0, g_editorBottom = 0;
+static int g_lineH = 0, g_cw = 0;
+static int g_tabW = 0;
+static int g_closing = 0;
+static int g_needSessionSave = 0;
+static int g_haveSavedRect = 0;
+static int g_savedX = -1, g_savedY = -1, g_savedW = 0, g_savedH = 0;
+
+static u32 pt_byte_at(Tab* t, u32 pos);
+static int wcs_eq_i(const wchar_t* a, const wchar_t* b);
+
+static void ensure_tab_visible(void);
+static void set_title_basename(Tab* t) {
+    if (!t->path[0]) { wcopy(t->title, L"Sem título", TITLE_CAP); return; }
+    const wchar_t* base = t->path;
+    for (const wchar_t* p = t->path; *p; p++) if (*p == L'\\' || *p == L'/') base = p + 1;
+    wcopy(t->title, base, TITLE_CAP);
+}
+
+static void tab_clear_undo(Tab* t) {
+    for (int i = 0; i < t->undoCount; i++) { xfree(t->undo[i].del); xfree(t->undo[i].ins); }
+    for (int i = 0; i < t->redoCount; i++) { xfree(t->redo[i].del); xfree(t->redo[i].ins); }
+    t->undoCount = 0; t->redoCount = 0;
+}
+
+static void tab_free(Tab* t) {
+    tab_clear_undo(t);
+    pt_free(&t->pt);
+    if (t->origOwned) xfree((void*)t->origOwned);
+    if (t->mapBase) UnmapViewOfFile(t->mapBase);
+    if (t->mapHandle) CloseHandle(t->mapHandle);
+    if (t->fileHandle && t->fileHandle != INVALID_HANDLE_VALUE) CloseHandle(t->fileHandle);
+    memset(t, 0, sizeof(*t));
+}
+
+static void tab_init_blank(Tab* t) {
+    memset(t, 0, sizeof(*t));
+    t->loaded = 1;
+    t->enc = 5;
+    t->newline = 1;
+    wcopy(t->title, L"Sem título", TITLE_CAP);
+    pt_init(&t->pt, 0, 0);
+}
+
+static void detect_file_props(Tab* t) {
+    u32 n = t->pt.origLen;
+    const u8* p = t->pt.orig;
+    if (n >= 3 && p[0] == 0xEF && p[1] == 0xBB && p[2] == 0xBF) t->hasBom = 1;
+    u32 lim = n < 65536 ? n : 65536;
+    u32 i = 0;
+    while (i < lim) {
+        if (p[i] == '\r') {
+            if (i + 1 < n && p[i + 1] == '\n') { t->newline = 1; return; }
+            t->newline = 2; return;
+        }
+        if (p[i] == '\n') { t->newline = 3; return; }
+        i++;
+    }
+    t->newline = 1;
+    t->enc = 5;
+}
+
+static int load_tab_file(Tab* t) {
+    if (t->loaded) return 1;
+    t->loaded = 1;
+    if (!t->path[0]) { pt_init(&t->pt, 0, 0); return 1; }
+    HANDLE h = CreateFileW(t->path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, 0, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, 0);
+    if (h == INVALID_HANDLE_VALUE) {
+        t->missing = 1;
+        pt_init(&t->pt, 0, 0);
+        return 0;
+    }
+    LARGE_INTEGER li;
+    if (!GetFileSizeEx(h, &li) || li.QuadPart > 0x7FFFFFFFll) { CloseHandle(h); t->missing = 1; pt_init(&t->pt, 0, 0); return 0; }
+    u32 size = (u32)li.QuadPart;
+    if (size >= 2u * 1024u * 1024u) {
+        HANDLE map = CreateFileMappingW(h, 0, PAGE_READONLY, 0, 0, 0);
+        if (map) {
+            u8* p = (u8*)MapViewOfFile(map, FILE_MAP_READ, 0, 0, 0);
+            if (p) {
+                t->mapHandle = map;
+                t->mapBase = p;
+                t->fileHandle = h;
+                u32 off = 0;
+                if (size >= 3 && p[0] == 0xEF && p[1] == 0xBB && p[2] == 0xBF) { off = 3; t->hasBom = 1; }
+                pt_init(&t->pt, p + off, size - off);
+                detect_file_props(t);
+                return 1;
+            }
+            CloseHandle(map);
+        }
+    }
+    u8* buf = (u8*)xalloc(size ? size : 1);
+    DWORD got = 0;
+    if (size) ReadFile(h, buf, size, &got, 0);
+    CloseHandle(h);
+    t->origOwned = buf;
+    u32 off = 0;
+    if (got >= 3 && buf[0] == 0xEF && buf[1] == 0xBB && buf[2] == 0xBF) { off = 3; t->hasBom = 1; }
+    pt_init(&t->pt, buf + off, got - off);
+    detect_file_props(t);
+    return 1;
+}
+
+static void ensure_active_loaded(void) {
+    if (g_tabCount <= 0) return;
+    if (g_active < 0) g_active = 0;
+    if (g_active >= g_tabCount) g_active = g_tabCount - 1;
+    Tab* t = &g_tabs[g_active];
+    if (!t->loaded) {
+        load_tab_file(t);
+        t->topOffset = 0;
+        t->caret = 0; t->anchor = 0;
+    }
+}
+
+static void update_window_title(void) {
+    if (!g_hwnd) return;
+    if (g_tabCount <= 0) { SetWindowTextW(g_hwnd, L"Notepad"); return; }
+    Tab* t = &g_tabs[g_active];
+    wchar_t buf[TITLE_CAP + 32];
+    int i = 0;
+    if (t->dirty) { buf[i++] = L'*'; }
+    for (const wchar_t* p = t->title; *p && i < TITLE_CAP; p++) buf[i++] = *p;
+    const wchar_t* suffix = L" - Bloco de notas";
+    for (const wchar_t* p = suffix; *p && i < (int)(TITLE_CAP + 30); p++) buf[i++] = *p;
+    buf[i] = 0;
+    SetWindowTextW(g_hwnd, buf);
+}
+
+static void redraw(void) {
+    if (g_hwnd) InvalidateRect(g_hwnd, 0, FALSE);
+}
+
+/* ---------------- undo / edits ---------------- */
+static void push_undo(Tab* t, u32 pos, const u8* del, u32 delLen, const u8* ins, u32 insLen, int coalesce) {
+    if (coalesce && t->undoCount > 0) {
+        UndoOp* last = &t->undo[t->undoCount - 1];
+        if (last->delLen == 0 && last->insLen > 0 && last->pos + last->insLen == pos && delLen == 0 && insLen > 0) {
+            last->ins = (u8*)xrealloc(last->ins, last->insLen + insLen);
+            memcpy(last->ins + last->insLen, ins, insLen);
+            last->insLen += insLen;
+            return;
+        }
+    }
+    for (int i = 0; i < t->redoCount; i++) { xfree(t->redo[i].del); xfree(t->redo[i].ins); }
+    t->redoCount = 0;
+    if (t->undoCount >= MAX_UNDO) {
+        xfree(t->undo[0].del); xfree(t->undo[0].ins);
+        for (int i = 1; i < MAX_UNDO; i++) t->undo[i - 1] = t->undo[i];
+        t->undoCount--;
+    }
+    UndoOp* op = &t->undo[t->undoCount++];
+    op->pos = pos; op->delLen = delLen; op->insLen = insLen;
+    op->del = 0; op->ins = 0;
+    if (delLen) { op->del = (u8*)xalloc(delLen); memcpy(op->del, del, delLen); }
+    if (insLen) { op->ins = (u8*)xalloc(insLen); memcpy(op->ins, ins, insLen); }
+}
+
+static void tab_edit(Tab* t, u32 pos, u32 delLen, const u8* ins, u32 insLen, int coalesce) {
+    u8* del = 0;
+    if (delLen) {
+        del = (u8*)xalloc(delLen);
+        pt_copy(&t->pt, pos, delLen, del);
+    }
+    push_undo(t, pos, del, delLen, ins, insLen, coalesce);
+    if (del) xfree(del);
+    pt_replace(&t->pt, pos, delLen, ins, insLen);
+    t->caret = pos + insLen;
+    t->anchor = t->caret;
+    t->dirty = 1;
+    update_window_title();
+}
+
+static void delete_selection(Tab* t) {
+    u32 a = t->anchor, c = t->caret;
+    if (a == c) return;
+    if (a > c) { u32 tmp = a; a = c; c = tmp; }
+    if (c > t->pt.total) c = t->pt.total;
+    if (a > t->pt.total) a = t->pt.total;
+    tab_edit(t, a, c - a, 0, 0, 0);
+}
+
+static void tab_undo(Tab* t) {
+    if (!t->undoCount) return;
+    UndoOp op = t->undo[--t->undoCount];
+    pt_replace(&t->pt, op.pos, op.insLen, op.del, op.delLen);
+    t->caret = op.pos + op.delLen;
+    t->anchor = t->caret;
+    t->dirty = 1;
+    if (t->redoCount >= MAX_UNDO) { xfree(t->redo[0].del); xfree(t->redo[0].ins); for (int i = 1; i < MAX_UNDO; i++) t->redo[i - 1] = t->redo[i]; t->redoCount--; }
+    t->redo[t->redoCount++] = op;
+    update_window_title();
+}
+static void tab_redo(Tab* t) {
+    if (!t->redoCount) return;
+    UndoOp op = t->redo[--t->redoCount];
+    pt_replace(&t->pt, op.pos, op.delLen, op.ins, op.insLen);
+    t->caret = op.pos + op.insLen;
+    t->anchor = t->caret;
+    t->dirty = 1;
+    if (t->undoCount >= MAX_UNDO) { xfree(t->undo[0].del); xfree(t->undo[0].ins); for (int i = 1; i < MAX_UNDO; i++) t->undo[i - 1] = t->undo[i]; t->undoCount--; }
+    t->undo[t->undoCount++] = op;
+    update_window_title();
+}
+
+/* ---------------- glyph atlas / DIB renderer ---------------- */
+#define PX(r,g,b) (((u32)(r) << 16) | ((u32)(g) << 8) | (u32)(b))
+
+typedef struct Gfx {
+    HDC memDC;
+    HBITMAP bmp;
+    HGDIOBJ oldBmp;
+    u32* bits;
+    int bw, bh;
+    HFONT font;
+    HFONT ui12;
+    HFONT ui14;
+    HFONT ui14semi;
+    HFONT ui14italic;
+    HFONT ui16semi;
+    HFONT ui18semi;
+    HFONT ui12bold;
+    HICON icon20;
+    HDC atlasDC;
+    u8* alpha; /* 95 * cw * ch */
+    int cw;
+    int ch;
+    int lineH;
+    int glyphTop;
+    HDC scratchDC;
+} Gfx;
+static Gfx gfx;
+static int g_titleH = 0, g_menuY = 0, g_menuH = 0;
+static int g_editorLeft = 0, g_editorRight = 0;
+static int g_statusTop = 0;
+static int g_ox = 0, g_contentW = 0, g_contentH = 0, g_margin = 0;
+static int g_tabOffPx = 0;
+static HFONT g_editorFont = 0;
+
+static u32 blend_pixel(u32 fg, u32 bg, u32 a) {
+    if (a == 255) return fg;
+    if (a == 0) return bg;
+    u32 rb = (fg & 0xFF) * a + (bg & 0xFF) * (255 - a);
+    u32 gb = ((fg >> 8) & 0xFF) * a + ((bg >> 8) & 0xFF) * (255 - a);
+    u32 bb = ((fg >> 16) & 0xFF) * a + ((bg >> 16) & 0xFF) * (255 - a);
+    rb = (rb + (rb >> 8) + 128) >> 8;
+    gb = (gb + (gb >> 8) + 128) >> 8;
+    bb = (bb + (bb >> 8) + 128) >> 8;
+    return (rb & 0xFF) | ((gb & 0xFF) << 8) | ((bb & 0xFF) << 16);
+}
+
+static void gfx_init(void) {
+    memset(&gfx, 0, sizeof(gfx));
+    int fh = -MulDiv(11, g_dpi, 72);
+    int h12 = -MulDiv(12, g_dpi, 96);
+    int h14 = -MulDiv(14, g_dpi, 96);
+    gfx.scratchDC = CreateCompatibleDC(0);
+    gfx.font = CreateFontW(fh, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, FIXED_PITCH | FF_MODERN, L"Consolas");
+    g_editorFont = gfx.font;
+    gfx.ui12 = CreateFontW(h12, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI Variable Text");
+    gfx.ui14 = CreateFontW(h14, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI Variable Text");
+    gfx.ui14semi = CreateFontW(h14, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI Variable Text Semibold");
+    gfx.ui14italic = CreateFontW(h14, 0, 0, 0, FW_NORMAL, 1, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI Variable Text");
+    gfx.ui16semi = CreateFontW(-MulDiv(16, g_dpi, 96), 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI Variable Text Semibold");
+    gfx.ui18semi = CreateFontW(-MulDiv(18, g_dpi, 96), 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI Variable Text Semibold");
+    gfx.ui12bold = CreateFontW(h12, 0, 0, 0, FW_BOLD, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI Variable Text");
+    gfx.icon20 = (HICON)LoadImageW(g_inst, MAKEINTRESOURCEW(1), IMAGE_ICON, MulDiv(16, g_dpi, 96), MulDiv(16, g_dpi, 96), LR_DEFAULTCOLOR);
+    HGDIOBJ old = SelectObject(gfx.scratchDC, gfx.font);
+    TEXTMETRICW tm;
+    GetTextMetricsW(gfx.scratchDC, &tm);
+    SIZE sz;
+    GetTextExtentPoint32W(gfx.scratchDC, L"M", 1, &sz);
+    gfx.cw = sz.cx; if (gfx.cw < 1) gfx.cw = 1;
+    gfx.ch = tm.tmHeight + MulDiv(3, g_dpi, 96);
+    if (gfx.ch < tm.tmHeight) gfx.ch = tm.tmHeight;
+    gfx.glyphTop = (gfx.ch - tm.tmHeight) / 2;
+    gfx.lineH = gfx.ch;
+    g_cw = gfx.cw; g_lineH = gfx.ch;
+    SelectObject(gfx.scratchDC, old);
+
+    /* render ASCII atlas on black 32-bit DIB */
+    int aw = gfx.cw * 95, ah = gfx.ch;
+    BITMAPINFO bi;
+    memset(&bi, 0, sizeof(bi));
+    bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bi.bmiHeader.biWidth = aw; bi.bmiHeader.biHeight = -ah;
+    bi.bmiHeader.biPlanes = 1; bi.bmiHeader.biBitCount = 32; bi.bmiHeader.biCompression = BI_RGB;
+    gfx.atlasDC = CreateCompatibleDC(0);
+    void* abits = 0;
+    HBITMAP abmp = CreateDIBSection(gfx.atlasDC, &bi, DIB_RGB_COLORS, &abits, 0, 0);
+    HGDIOBJ aold = SelectObject(gfx.atlasDC, abmp);
+    HGDIOBJ afont = SelectObject(gfx.atlasDC, gfx.font);
+    SetBkMode(gfx.atlasDC, TRANSPARENT);
+    SetTextColor(gfx.atlasDC, RGB(255, 255, 255));
+    memset(abits, 0, (size_t)aw * ah * 4);
+    for (int i = 0; i < 95; i++) {
+        wchar_t ch = (wchar_t)(32 + i);
+        TextOutW(gfx.atlasDC, i * gfx.cw, gfx.glyphTop, &ch, 1);
+    }
+    GdiFlush();
+    gfx.alpha = (u8*)xalloc((size_t)95 * gfx.cw * gfx.ch);
+    u32* ap = (u32*)abits;
+    for (int i = 0; i < 95; i++) {
+        for (int y = 0; y < gfx.ch; y++) {
+            for (int x = 0; x < gfx.cw; x++) {
+                u32 v = ap[y * aw + i * gfx.cw + x];
+                u32 r = v & 0xFF, g = (v >> 8) & 0xFF, b = (v >> 16) & 0xFF;
+                u32 lum = (r * 77 + g * 150 + b * 29) >> 8;
+                gfx.alpha[((size_t)i * gfx.cw + x) * gfx.ch + y] = (u8)lum;
+            }
+        }
+    }
+    SelectObject(gfx.atlasDC, afont);
+    SelectObject(gfx.atlasDC, aold);
+    DeleteObject(abmp);
+    DeleteDC(gfx.atlasDC);
+    gfx.atlasDC = 0;
+    gfx.memDC = CreateCompatibleDC(0);
+}
+
+static void gfx_resize(int w, int h) {
+    if (w < 1) w = 1; if (h < 1) h = 1;
+    if (gfx.bits && gfx.bw == w && gfx.bh == h) return;
+    if (gfx.bmp) {
+        SelectObject(gfx.memDC, gfx.oldBmp);
+        DeleteObject(gfx.bmp);
+        gfx.bmp = 0;
+    }
+    BITMAPINFO bi;
+    memset(&bi, 0, sizeof(bi));
+    bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bi.bmiHeader.biWidth = w; bi.bmiHeader.biHeight = -h;
+    bi.bmiHeader.biPlanes = 1; bi.bmiHeader.biBitCount = 32; bi.bmiHeader.biCompression = BI_RGB;
+    void* bits = 0;
+    gfx.bmp = CreateDIBSection(gfx.memDC, &bi, DIB_RGB_COLORS, &bits, 0, 0);
+    gfx.oldBmp = SelectObject(gfx.memDC, gfx.bmp);
+    gfx.bits = (u32*)bits;
+    gfx.bw = w; gfx.bh = h;
+}
+
+static void fill_rect(int x, int y, int w, int h, u32 color) {
+    if (x < 0) { w += x; x = 0; }
+    if (y < 0) { h += y; y = 0; }
+    if (x + w > gfx.bw) w = gfx.bw - x;
+    if (y + h > gfx.bh) h = gfx.bh - y;
+    if (w <= 0 || h <= 0) return;
+    for (int j = 0; j < h; j++) {
+        u32* p = gfx.bits + (y + j) * gfx.bw + x;
+        for (int i = 0; i < w; i++) p[i] = color;
+    }
+}
+
+static void draw_glyph_ascii(int x, int y, u8 c, u32 fg, u32 bg) {
+    int gi = c - 32;
+    if (gi < 0 || gi >= 95) return;
+    const u8* ga = gfx.alpha + (size_t)gi * gfx.cw * gfx.ch;
+    for (int j = 0; j < gfx.ch; j++) {
+        int yy = y + j;
+        if (yy < 0 || yy >= gfx.bh) continue;
+        u32* row = gfx.bits + yy * gfx.bw;
+        for (int i = 0; i < gfx.cw; i++) {
+            int xx = x + i;
+            if (xx < 0 || xx >= gfx.bw) continue;
+            u8 a = ga[i * gfx.ch + j];
+            if (a) row[xx] = blend_pixel(fg, bg, a);
+        }
+    }
+}
+
+/* draw UTF-8 text (assumes tabs already expanded) */
+static int draw_text(int x, int y, const u8* s, u32 len, u32 fg, u32 bg, int clipRight) {
+    u32 i = 0;
+    while (i < len) {
+        if (clipRight && x >= clipRight) break;
+        u8 c = s[i];
+        if (c < 0x80) {
+            if (c >= 32 && c < 127) draw_glyph_ascii(x, y, c, fg, bg);
+            x += g_cw;
+            i++;
+        } else {
+            const u8* next = 0; u32 cp = 0;
+            utf8_decode(s + i, len - i, &next, &cp);
+            i = (u32)(next - s);
+            wchar_t wb[2]; int wc = 1;
+            if (cp <= 0xFFFF) wb[0] = (wchar_t)cp;
+            else { cp -= 0x10000; wb[0] = (wchar_t)(0xD800 + (cp >> 10)); wb[1] = (wchar_t)(0xDC00 + (cp & 0x3FF)); wc = 2; }
+            SetBkMode(gfx.memDC, TRANSPARENT);
+            SetTextColor(gfx.memDC, RGB((fg >> 16) & 0xFF, (fg >> 8) & 0xFF, fg & 0xFF));
+            HGDIOBJ oldf = SelectObject(gfx.memDC, gfx.font);
+            ExtTextOutW(gfx.memDC, x, y + gfx.glyphTop, 0, 0, wb, wc, 0);
+            SelectObject(gfx.memDC, oldf);
+            x += g_cw;
+        }
+    }
+    return x;
+}
+
+static void draw_text_ascii(int x, int y, const char* s, u32 fg, u32 bg, int clipRight) {
+    draw_text(x, y, (const u8*)s, slen(s), fg, bg, clipRight);
+}
+static void draw_text_ascii_n(int x, int y, const char* s, int n, u32 fg, u32 bg, int clipRight) {
+    if (n > 0) draw_text(x, y, (const u8*)s, (u32)n, fg, bg, clipRight);
+}
+
+static COLORREF cref(u32 c) { return RGB((c >> 16) & 0xFF, (c >> 8) & 0xFF, c & 0xFF); }
+
+static int gdi_text_w(HFONT font, int x, int y, const wchar_t* s, int len, u32 fg, int clipL, int clipT, int clipR, int clipB) {
+    HGDIOBJ old = SelectObject(gfx.memDC, font);
+    SetBkMode(gfx.memDC, TRANSPARENT);
+    SetTextColor(gfx.memDC, cref(fg));
+    RECT rc; rc.left = clipL; rc.top = clipT; rc.right = clipR; rc.bottom = clipB;
+    ExtTextOutW(gfx.memDC, x, y, ETO_CLIPPED, &rc, s, (UINT)len, 0);
+    SelectObject(gfx.memDC, old);
+    return x;
+}
+static int gdi_text(HFONT font, int x, int y, const wchar_t* s, u32 fg, int clipL, int clipT, int clipR, int clipB) {
+    return gdi_text_w(font, x, y, s, (int)wlen(s), fg, clipL, clipT, clipR, clipB);
+}
+
+static int isqrt_small(int v) {
+    if (v <= 0) return 0;
+    int r = 0;
+    while ((r + 1) * (r + 1) <= v) r++;
+    return r;
+}
+static void fill_round_top(int x, int y, int w, int h, int r, u32 col) {
+    if (r * 2 > w) r = w / 2;
+    if (r > h) r = h;
+    for (int j = 0; j < h; j++) {
+        int inset = 0;
+        if (j < r) {
+            int dy = r - j;
+            int rem = isqrt_small(r * r - dy * dy);
+            inset = r - rem;
+        }
+        fill_rect(x + inset, y + j, w - 2 * inset, 1, col);
+    }
+}
+static void fill_circle(int cx, int cy, int r, u32 col) {
+    for (int dy = -r; dy <= r; dy++) {
+        int dx = isqrt_small(r * r - dy * dy);
+        fill_rect(cx - dx, cy + dy, 2 * dx + 1, 1, col);
+    }
+}
+static void draw_triangle(int x, int y, int w, int h, int right, u32 col) {
+    int mid = h / 2;
+    for (int j = 0; j < h; j++) {
+        int d = j < mid ? j : h - 1 - j;
+        int rowW = w - (w * d) / (mid > 0 ? mid : 1);
+        if (rowW < 2) rowW = 2;
+        if (right) fill_rect(x, y + j, rowW, 1, col);
+        else fill_rect(x + w - rowW, y + j, rowW, 1, col);
+    }
+}
+
+/* ---------------- file I/O, dialogs, clipboard ---------------- */
+typedef BOOL (WINAPI *PGetOpenFileNameW)(LPOPENFILENAMEW);
+typedef BOOL (WINAPI *PGetSaveFileNameW)(LPOPENFILENAMEW);
+static HMODULE g_comdlg = 0;
+static PGetOpenFileNameW pGetOpen = 0;
+static PGetSaveFileNameW pGetSave = 0;
+static void ensure_comdlg(void) {
+    if (!g_comdlg) {
+        g_comdlg = LoadLibraryW(L"comdlg32.dll");
+        if (g_comdlg) {
+            pGetOpen = (PGetOpenFileNameW)(void*)GetProcAddress(g_comdlg, "GetOpenFileNameW");
+            pGetSave = (PGetSaveFileNameW)(void*)GetProcAddress(g_comdlg, "GetSaveFileNameW");
+        }
+    }
+}
+
+static int write_file_all(const wchar_t* path, Tab* t) {
+    HANDLE h = CreateFileW(path, GENERIC_WRITE, FILE_SHARE_READ, 0, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, 0);
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    if (t->hasBom) { u8 bom[3] = {0xEF, 0xBB, 0xBF}; DWORD w; WriteFile(h, bom, 3, &w, 0); }
+    /* stream pieces through a stack buffer */
+    u32 total = t->pt.total;
+    u32 pos = 0;
+    u8 buf[4096];
+    while (pos < total) {
+        u32 chunk = total - pos; if (chunk > sizeof(buf)) chunk = sizeof(buf);
+        pt_copy(&t->pt, pos, chunk, buf);
+        DWORD w = 0;
+        if (!WriteFile(h, buf, chunk, &w, 0)) { CloseHandle(h); return 0; }
+        pos += chunk;
+    }
+    CloseHandle(h);
+    return 1;
+}
+
+static int tab_save(Tab* t, int saveAs) {
+    if (!t->path[0] || saveAs) {
+        ensure_comdlg();
+        if (!pGetSave) return 0;
+        wchar_t file[PATH_CAP];
+        wcopy(file, t->path[0] ? t->path : t->title, PATH_CAP);
+        OPENFILENAMEW ofn;
+        memset(&ofn, 0, sizeof(ofn));
+        ofn.lStructSize = sizeof(ofn);
+        ofn.hwndOwner = g_hwnd;
+        ofn.lpstrFilter = L"Text documents (*.txt)\0*.txt\0All files (*.*)\0*.*\0";
+        ofn.lpstrFile = file;
+        ofn.nMaxFile = PATH_CAP;
+        ofn.lpstrDefExt = L"txt";
+        ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST;
+        if (!pGetSave(&ofn)) return 0;
+        wcopy(t->path, file, PATH_CAP);
+        set_title_basename(t);
+    }
+    if (!write_file_all(t->path, t)) return 0;
+    t->dirty = 0;
+    t->missing = 0;
+    return 1;
+}
+
+static void open_path_in_tab(const wchar_t* path) {
+    if (g_tabCount >= MAX_TABS) return;
+    /* reuse blank untouched active tab */
+    Tab* cur = 0;
+    if (g_tabCount > 0) cur = &g_tabs[g_active];
+    int reuse = (g_tabCount == 0) || (cur && cur->path[0] == 0 && !cur->dirty && cur->pt.total == 0);
+    if (!reuse && g_tabCount >= MAX_TABS) return;
+    int idx;
+    if (reuse) {
+        idx = g_active;
+        if (!cur) idx = g_active = 0;
+        tab_clear_undo(cur);
+        pt_free(&cur->pt);
+        if (cur->origOwned) { xfree((void*)cur->origOwned); cur->origOwned = 0; }
+        if (cur->mapBase) { UnmapViewOfFile(cur->mapBase); cur->mapBase = 0; }
+        if (cur->mapHandle) { CloseHandle(cur->mapHandle); cur->mapHandle = 0; }
+        if (cur->fileHandle && cur->fileHandle != INVALID_HANDLE_VALUE) { CloseHandle(cur->fileHandle); cur->fileHandle = 0; }
+        memset(cur, 0, sizeof(*cur));
+        if (g_tabCount == 0) g_tabCount = 1;
+    } else {
+        idx = g_tabCount++;
+        memset(&g_tabs[idx], 0, sizeof(Tab));
+    }
+    Tab* t = &g_tabs[idx];
+    wcopy(t->path, path, PATH_CAP);
+    set_title_basename(t);
+    t->enc = 5; t->newline = 1;
+    load_tab_file(t);
+    t->topOffset = 0;
+    g_active = idx;
+    ensure_tab_visible();
+    update_window_title();
+    redraw();
+}
+
+static void open_file_dialog(void) {
+    ensure_comdlg();
+    if (!pGetOpen) return;
+    wchar_t file[PATH_CAP];
+    file[0] = 0;
+    OPENFILENAMEW ofn;
+    memset(&ofn, 0, sizeof(ofn));
+    ofn.lStructSize = sizeof(ofn);
+    ofn.hwndOwner = g_hwnd;
+    ofn.lpstrFilter = L"Text documents (*.txt)\0*.txt\0All files (*.*)\0*.*\0";
+    ofn.lpstrFile = file;
+    ofn.nMaxFile = PATH_CAP;
+    ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_ALLOWMULTISELECT | OFN_EXPLORER;
+    if (pGetOpen(&ofn)) open_path_in_tab(file);
+}
+
+static void new_tab(void) {
+    Tab* cur = 0;
+    if (g_tabCount > 0) cur = &g_tabs[g_active];
+    if (cur && cur->path[0] == 0 && !cur->dirty && cur->pt.total == 0) { redraw(); return; }
+    if (g_tabCount >= MAX_TABS) return;
+    int idx = g_tabCount++;
+    tab_init_blank(&g_tabs[idx]);
+    g_active = idx;
+    ensure_tab_visible();
+    update_window_title();
+    redraw();
+}
+
+static void select_tab(int idx) {
+    if (idx < 0 || idx >= g_tabCount) return;
+    g_active = idx;
+    ensure_active_loaded();
+    ensure_tab_visible();
+    update_window_title();
+    redraw();
+}
+
+static void close_tab(int idx) {
+    if (idx < 0 || idx >= g_tabCount) return;
+    Tab* t = &g_tabs[idx];
+    if (t->dirty) {
+        wchar_t msg[TITLE_CAP + 120];
+        int i = 0;
+        const wchar_t* pre = L"Do you want to save changes to ";
+        for (const wchar_t* p = pre; *p; p++) msg[i++] = *p;
+        for (const wchar_t* p = t->title; *p && i < TITLE_CAP + 60; p++) msg[i++] = *p;
+        msg[i++] = L'?'; msg[i] = 0;
+        int r = MessageBoxW(g_hwnd, msg, L"Notepad", MB_YESNOCANCEL | MB_ICONWARNING);
+        if (r == IDCANCEL) return;
+        if (r == IDYES) { if (!tab_save(t, 0)) return; }
+    }
+    tab_free(t);
+    for (int i = idx; i + 1 < g_tabCount; i++) g_tabs[i] = g_tabs[i + 1];
+    memset(&g_tabs[g_tabCount - 1], 0, sizeof(Tab));
+    g_tabCount--;
+    if (g_tabCount == 0) {
+        g_tabCount = 1;
+        tab_init_blank(&g_tabs[0]);
+        g_active = 0;
+    } else {
+        if (g_active > idx) g_active--;
+        if (g_active >= g_tabCount) g_active = g_tabCount - 1;
+    }
+    ensure_active_loaded();
+    ensure_tab_visible();
+    update_window_title();
+    redraw();
+}
+
+/* ---------------- session loading (lazy) ---------------- */
+static void get_session_path(wchar_t* out, u32 cap) {
+    wchar_t base[MAX_PATH];
+    DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", base, MAX_PATH);
+    if (!n || n >= MAX_PATH) { wcopy(out, L".", cap); return; }
+    wchar_t dir[MAX_PATH + 32];
+    wcopy(dir, base, MAX_PATH + 32);
+    u32 l = wlen(dir);
+    const wchar_t* sub = L"\\NativeNotepad";
+    for (const wchar_t* p = sub; *p && l + 1 < MAX_PATH + 32; p++) dir[l++] = *p;
+    dir[l] = 0;
+    CreateDirectoryW(dir, 0);
+    const wchar_t* fn = L"\\session.dat";
+    for (const wchar_t* p = fn; *p && l + 1 < MAX_PATH + 32; p++) dir[l++] = *p;
+    dir[l] = 0;
+    if (l + 1 >= cap) l = cap - 1;
+    memcpy(out, dir, (l + 1) * sizeof(wchar_t));
+}
+
+static u32 rd_u32(const u8* p) { return (u32)p[0] | ((u32)p[1] << 8) | ((u32)p[2] << 16) | ((u32)p[3] << 24); }
+static void wr_u32(u8* p, u32 v) { p[0] = (u8)v; p[1] = (u8)(v >> 8); p[2] = (u8)(v >> 16); p[3] = (u8)(v >> 24); }
+
+static void tab_set_inline_text(Tab* t, const u8* data, u32 len, int dirty) {
+    u8* buf = 0;
+    if (len) { buf = (u8*)xalloc(len); memcpy(buf, data, len); }
+    t->origOwned = buf;
+    pt_init(&t->pt, buf, len);
+    t->loaded = 1;
+    t->dirty = dirty;
+    t->enc = 5; t->newline = 1;
+    /* detect newline in inline text */
+    if (len) {
+        u32 lim = len < 65536 ? len : 65536;
+        for (u32 i = 0; i < lim; i++) {
+            if (buf[i] == '\r') { t->newline = (i + 1 < len && buf[i + 1] == '\n') ? 1 : 2; break; }
+            if (buf[i] == '\n') { t->newline = 3; break; }
+        }
+    }
+}
+
+static void load_session(void) {
+    wchar_t spath[MAX_PATH + 64];
+    get_session_path(spath, MAX_PATH + 64);
+    HANDLE h = CreateFileW(spath, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, 0, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, 0);
+    if (h == INVALID_HANDLE_VALUE) { tab_init_blank(&g_tabs[0]); g_tabCount = 1; g_active = 0; return; }
+    LARGE_INTEGER li;
+    if (!GetFileSizeEx(h, &li) || li.QuadPart > 64ll * 1024 * 1024) { CloseHandle(h); tab_init_blank(&g_tabs[0]); g_tabCount = 1; g_active = 0; return; }
+    u32 size = (u32)li.QuadPart;
+    u8* data = (u8*)xalloc(size ? size : 1);
+    DWORD got = 0;
+    ReadFile(h, data, size, &got, 0);
+    CloseHandle(h);
+    u32 pos = 0;
+    if (got < 20 || memcmp(data, "NPS1", 4) != 0) { xfree(data); tab_init_blank(&g_tabs[0]); g_tabCount = 1; g_active = 0; return; }
+    pos = 4;
+    u32 count = rd_u32(data + pos); pos += 4;
+    i32 active = (i32)rd_u32(data + pos); pos += 4;
+    i32 wl = (i32)rd_u32(data + pos); pos += 4;
+    i32 wt = (i32)rd_u32(data + pos); pos += 4;
+    i32 ww = (i32)rd_u32(data + pos); pos += 4;
+    i32 wh = (i32)rd_u32(data + pos); pos += 4;
+    if (ww > 200 && wh > 200 && ww < 10000 && wh < 10000) {
+        g_haveSavedRect = 1; g_savedX = wl; g_savedY = wt; g_savedW = ww; g_savedH = wh;
+    }
+    if (count > MAX_TABS) count = MAX_TABS;
+    for (u32 i = 0; i < count && pos + 24 <= got; i++) {
+        u32 flags = rd_u32(data + pos); pos += 4;
+        u32 pathBytes = rd_u32(data + pos); pos += 4;
+        u32 caret = rd_u32(data + pos); pos += 4;
+        u32 anchor = rd_u32(data + pos); pos += 4;
+        u32 enc = rd_u32(data + pos); pos += 4;
+        u32 nl = rd_u32(data + pos); pos += 4;
+        if (pos + pathBytes + 4 > got) break;
+        Tab* t = &g_tabs[g_tabCount];
+        memset(t, 0, sizeof(Tab));
+        u32 wc = MultiByteToWideChar(CP_UTF8, 0, (const char*)(data + pos), (int)pathBytes, t->path, PATH_CAP - 1);
+        if (wc >= 0 && wc < PATH_CAP) t->path[wc] = 0; else t->path[0] = 0;
+        pos += pathBytes;
+        u32 textBytes = rd_u32(data + pos); pos += 4;
+        if (pos + textBytes > got) break;
+        t->enc = enc ? enc : 5;
+        t->newline = nl ? nl : 1;
+        set_title_basename(t);
+        if (flags & 2 || !t->path[0]) {
+            /* untitled: content stored inline */
+            tab_set_inline_text(t, data + pos, textBytes, (flags & 1) ? 1 : 0);
+            if (enc) t->enc = enc;
+            if (nl) t->newline = nl;
+        } else if (flags & 1) {
+            /* dirty file tab: inline text stored, no disk read */
+            tab_set_inline_text(t, data + pos, textBytes, 1);
+            if (enc) t->enc = enc;
+            if (nl) t->newline = nl;
+        } else {
+            /* clean file tab: lazy; do not touch disk until clicked/active */
+            t->loaded = 0;
+        }
+        t->caret = caret; t->anchor = anchor;
+        if (t->caret > t->pt.total && t->loaded) t->caret = t->pt.total;
+        if (t->anchor > t->pt.total && t->loaded) t->anchor = t->pt.total;
+        pos += textBytes;
+        g_tabCount++;
+    }
+    xfree(data);
+    if (g_tabCount == 0) { tab_init_blank(&g_tabs[0]); g_tabCount = 1; }
+    if (active < 0 || active >= g_tabCount) active = 0;
+    g_active = active;
+    /* active clean tab stays lazy until WM_APP_LOAD after ShowWindow */
+}
+
+static void save_session(void) {
+    if (!g_needSessionSave) return;
+    wchar_t spath[MAX_PATH + 64];
+    get_session_path(spath, MAX_PATH + 64);
+    /* compute size */
+    size_t total = 28;
+    for (int i = 0; i < g_tabCount; i++) {
+        Tab* t = &g_tabs[i];
+        u32 pathBytes = WideCharToMultiByte(CP_UTF8, 0, t->path, -1, 0, 0, 0, 0);
+        if (pathBytes > 0) pathBytes--;
+        u32 textBytes = 0;
+        int storeText = (!t->loaded) ? 0 : ((t->path[0] == 0) || t->dirty);
+        if (storeText && t->loaded) textBytes = t->pt.total;
+        total += 24 + pathBytes + 4 + textBytes;
+    }
+    u8* data = (u8*)xalloc(total);
+    u32 pos = 0;
+    memcpy(data + pos, "NPS1", 4); pos += 4;
+    wr_u32(data + pos, (u32)g_tabCount); pos += 4;
+    wr_u32(data + pos, (u32)g_active); pos += 4;
+    RECT rc; GetWindowRect(g_hwnd, &rc);
+    wr_u32(data + pos, (u32)rc.left); pos += 4;
+    wr_u32(data + pos, (u32)rc.top); pos += 4;
+    wr_u32(data + pos, (u32)(rc.right - rc.left)); pos += 4;
+    wr_u32(data + pos, (u32)(rc.bottom - rc.top)); pos += 4;
+    /* header consumed by loader: magic,count,active,left,top,w,h = 28 bytes */
+    for (int i = 0; i < g_tabCount; i++) {
+        Tab* t = &g_tabs[i];
+        u32 flags = (t->dirty ? 1u : 0u) | ((!t->path[0]) ? 2u : 0u);
+        int storeText = t->loaded && ((t->path[0] == 0) || t->dirty);
+        u32 textBytes = storeText ? t->pt.total : 0;
+        wr_u32(data + pos, flags); pos += 4;
+        u32 pb = WideCharToMultiByte(CP_UTF8, 0, t->path, -1, 0, 0, 0, 0);
+        if (pb > 0) pb--;
+        wr_u32(data + pos, pb); pos += 4;
+        wr_u32(data + pos, t->caret); pos += 4;
+        wr_u32(data + pos, t->anchor); pos += 4;
+        wr_u32(data + pos, t->enc ? t->enc : 5); pos += 4;
+        wr_u32(data + pos, t->newline ? t->newline : 1); pos += 4;
+        if (pb) WideCharToMultiByte(CP_UTF8, 0, t->path, -1, (char*)(data + pos), (int)pb, 0, 0);
+        pos += pb;
+        wr_u32(data + pos, textBytes); pos += 4;
+        if (textBytes) pt_copy(&t->pt, 0, textBytes, data + pos);
+        pos += textBytes;
+    }
+    HANDLE h = CreateFileW(spath, GENERIC_WRITE, 0, 0, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, 0);
+    if (h != INVALID_HANDLE_VALUE) {
+        DWORD w = 0;
+        WriteFile(h, data, pos, &w, 0);
+        CloseHandle(h);
+    }
+    xfree(data);
+}
+
+/* ---------------- layout / painting ---------------- */
+static int S(int dip) { return MulDiv(dip, g_dpi, 96); }
+static int S10(int tenths) { return MulDiv(tenths, g_dpi, 960); }
+
+static void compute_layout(void) {
+    RECT rc; GetClientRect(g_hwnd, &rc);
+    g_width = rc.right - rc.left;
+    g_height = rc.bottom - rc.top;
+    g_margin = IsZoomed(g_hwnd) ? 0 : S10(64); /* 6.4 DIP invisible frame margin */
+    if (!IsZoomed(g_hwnd) && g_margin < 2) g_margin = 2;
+    g_ox = g_margin;
+    g_contentW = g_width - 2 * g_margin;
+    g_contentH = g_height - g_margin;
+    if (g_contentW < 100) g_contentW = 100;
+    if (g_contentH < 100) g_contentH = 100;
+    g_tabW = S(80);
+    g_titleH = S10(416); /* 41.6 DIP */
+    g_tabH = g_titleH;
+    g_menuY = g_titleH;
+    g_menuH = S(32);
+    g_editorTop = g_menuY + g_menuH;
+    g_statusH = S(32);
+    g_editorBottom = g_contentH - g_statusH;
+    if (g_editorBottom < g_editorTop) g_editorBottom = g_editorTop;
+    g_statusTop = g_editorBottom;
+    g_editorLeft = g_ox;
+    g_editorRight = g_ox + g_contentW;
+}
+
+static int tab_viewport_l(void) { return g_ox + S10(416); }
+static int tab_viewport_r(void) { return g_ox + S10(4112); }
+static int tab_cover_w(void) { return S10(432); }
+static int tab_overflow(void) {
+    int vw = tab_viewport_r() - tab_viewport_l();
+    return g_tabCount * g_tabW + S10(48) > vw;
+}
+static int tab_max_off(void) {
+    int vw = S10(3696);
+    int max = g_tabCount * g_tabW + S10(48) - vw;
+    return max > 0 ? max : 0;
+}
+static int tab_cell_x(int index) {
+    return g_ox + S10(464) + index * g_tabW - g_tabOffPx;
+}
+static int visible_tabs_count(void) {
+    if (g_tabW <= 0) return 1;
+    int n = g_contentW / g_tabW;
+    return n < 1 ? 1 : n;
+}
+static void ensure_tab_visible(void) {
+    int max = tab_max_off();
+    if (!tab_overflow()) { g_tabOffPx = 0; return; }
+    int tabW = g_tabW;
+    int cell = g_ox + S10(464) + g_active * tabW - g_tabOffPx;
+    int vpL = tab_viewport_l() + tab_cover_w();
+    int vpR = tab_viewport_r() - tab_cover_w();
+    if (cell < vpL || cell + tabW > vpR) {
+        int want = (g_active - 2) * tabW;
+        if (want < 0) want = 0;
+        if (want > max) want = max;
+        g_tabOffPx = want;
+    }
+    if (g_tabOffPx < 0) g_tabOffPx = 0;
+    if (g_tabOffPx > max) g_tabOffPx = max;
+}
+
+static void status_strings(Tab* t, int* outLine, int* outCol, u32* outChars) {
+    u32 caret = t->caret;
+    if (caret > t->pt.total) caret = t->pt.total;
+    int line = 1 + (int)pt_nl_prefix(&t->pt, caret);
+    u32 nl = pt_rfind_nl(&t->pt, caret);
+    u32 lineStart = (nl == 0xFFFFFFFFu) ? 0 : nl + 1;
+    int col = 1 + (int)(caret - lineStart);
+    *outLine = line; *outCol = col; *outChars = t->pt.total;
+}
+
+static int count_visible_lines(void) {
+    int h = g_editorBottom - g_editorTop - S(16) * 2;
+    if (h < g_lineH) return 1;
+    return h / g_lineH;
+}
+
+static void scroll_to_caret(Tab* t) {
+    if (!t->loaded) return;
+    u32 caret = t->caret;
+    if (caret > t->pt.total) caret = t->pt.total;
+    u32 lineStart = pt_line_start(&t->pt, caret);
+    if (lineStart < t->topOffset) t->topOffset = lineStart;
+    else {
+        u32 row = pt_nl_range(&t->pt, t->topOffset, caret);
+        int vis = count_visible_lines();
+        while (row >= (u32)vis) {
+            u8 tmp[1]; u32 next = t->topOffset;
+            pt_next_line(&t->pt, t->topOffset, tmp, 0, 0, 0, &next);
+            if (next <= t->topOffset || next > t->pt.total) break;
+            t->topOffset = next;
+            row--;
+        }
+    }
+}
+
+static void wappend(wchar_t* b, int* n, const wchar_t* s) {
+    while (*s) b[(*n)++] = *s++;
+}
+static void wappend_int(wchar_t* b, int* n, int v) {
+    wchar_t tmp[24]; int tl = 0;
+    if (v < 0) { b[(*n)++] = L'-'; v = -v; }
+    if (v == 0) tmp[tl++] = L'0';
+    while (v > 0 && tl < 20) { tmp[tl++] = (wchar_t)(L'0' + v % 10); v /= 10; }
+    while (tl > 0) b[(*n)++] = tmp[--tl];
+}
+
+static void aa_pixel(int x, int y, u32 col, u32 cov) {
+    if (x < 0 || y < 0 || x >= gfx.bw || y >= gfx.bh) return;
+    u32* p = &gfx.bits[y * gfx.bw + x];
+    *p = blend_pixel(col, *p, cov);
+}
+static void aa_circle(int cx, int cy, int r, u32 col) {
+    if (r <= 0) return;
+    int cx8 = cx * 8, cy8 = cy * 8, r8 = r * 8;
+    int r2 = r8 * r8;
+    for (int y = cy - r - 1; y <= cy + r + 1; y++) {
+        for (int x = cx - r - 1; x <= cx + r + 1; x++) {
+            int cnt = 0;
+            for (int sy = 0; sy < 4; sy++) {
+                int dy = (y * 8 + sy * 2 + 1) - cy8;
+                for (int sx = 0; sx < 4; sx++) {
+                    int dx = (x * 8 + sx * 2 + 1) - cx8;
+                    if (dx * dx + dy * dy <= r2) cnt++;
+                }
+            }
+            if (cnt) aa_pixel(x, y, col, (u32)(cnt * 255 / 16));
+        }
+    }
+}
+static void aa_line(int x0, int y0, int x1, int y1, int thick, u32 col) {
+    if (thick < 1) thick = 1;
+    long long x0s = (long long)x0 * 8, y0s = (long long)y0 * 8;
+    long long vx = (long long)(x1 - x0) * 8, vy = (long long)(y1 - y0) * 8;
+    long long len2 = vx * vx + vy * vy;
+    int h = thick / 2 + 2;
+    int minx = (x0 < x1 ? x0 : x1) - h, maxx = (x0 > x1 ? x0 : x1) + h;
+    int miny = (y0 < y1 ? y0 : y1) - h, maxy = (y0 > y1 ? y0 : y1) + h;
+    long long rad = (long long)thick * 4; /* half thickness in 1/8 px units */
+    long long rad2 = rad * rad;
+    for (int y = miny; y <= maxy; y++) {
+        for (int x = minx; x <= maxx; x++) {
+            int cnt = 0;
+            for (int sy = 0; sy < 4; sy++) {
+                for (int sx = 0; sx < 4; sx++) {
+                    long long px = (long long)x * 8 + sx * 2 + 1;
+                    long long py = (long long)y * 8 + sy * 2 + 1;
+                    long long wx = px - x0s, wy = py - y0s;
+                    long long qx, qy;
+                    if (len2 > 0) {
+                        long long t = wx * vx + wy * vy;
+                        if (t < 0) t = 0;
+                        else if (t > len2) t = len2;
+                        qx = wx * len2 - vx * t;
+                        qy = wy * len2 - vy * t;
+                        if (qx * qx + qy * qy <= rad2 * len2 * len2) cnt++;
+                    } else {
+                        if (wx * wx + wy * wy <= rad2) cnt++;
+                    }
+                }
+            }
+            if (cnt) aa_pixel(x, y, col, (u32)(cnt * 255 / 16));
+        }
+    }
+}
+static void draw_chevron_down(int x, int y, int w, int h, u32 col) {
+    int mid = x + w / 2;
+    aa_line(x + 1, y, mid, y + h - 1, 2, col);
+    aa_line(mid, y + h - 1, x + w - 2, y, 2, col);
+}
+static int text_width_w(HFONT f, const wchar_t* s, int len) {
+    if (len <= 0) return 0;
+    HGDIOBJ old = SelectObject(gfx.scratchDC, f);
+    SIZE sz;
+    GetTextExtentPoint32W(gfx.scratchDC, s, len, &sz);
+    SelectObject(gfx.scratchDC, old);
+    return sz.cx;
+}
+
+static void render_frame(void) {
+    if (!gfx.bits) return;
+    int W = g_width, H = g_height, ox = g_ox;
+    u32 cBg = PX(0x20, 0x20, 0x20);
+    u32 cBar = PX(0x2C, 0x2C, 0x2C);
+    u32 cEditor = PX(0x27, 0x27, 0x27);
+    u32 cText = PX(0xFF, 0xFF, 0xFF);
+    u32 cSoft = PX(0xE1, 0xE1, 0xE1);
+    u32 cInactive = PX(0xCC, 0xCC, 0xCC);
+    u32 cStatus = PX(0xCF, 0xCF, 0xCF);
+    u32 cSep = PX(0x3D, 0x3D, 0x3D);
+    u32 cSel = PX(0x26, 0x4F, 0x78);
+
+    fill_rect(0, 0, W, H, cBg);
+    fill_rect(ox, 0, g_contentW, g_titleH, cBg);
+    fill_rect(ox, g_menuY, g_contentW, g_menuH, cBar);
+    fill_rect(ox, g_editorTop, g_contentW, g_editorBottom - g_editorTop, cEditor);
+    fill_rect(ox, g_statusTop, g_contentW, g_statusH, cBar);
+
+    /* title/tab strip */
+    int vpL = tab_viewport_l();
+    int vpR = tab_viewport_r();
+    int overflow = tab_overflow();
+    int tabW = g_tabW;
+    int tabTextY = S10(176) - 2; /* calibrated to reference ink row */
+    for (int i = 0; i < g_tabCount; i++) {
+        int cx = tab_cell_x(i);
+        if (cx + tabW < vpL) continue;
+        if (cx > vpR) break;
+        Tab* t = &g_tabs[i];
+        int active = (i == g_active);
+        if (active) {
+            int bx = cx + S10(16);
+            int bw = tabW - S10(16);
+            if (bx < vpL) { bw -= (vpL - bx); bx = vpL; }
+            if (bx + bw > vpR) bw = vpR - bx;
+            int top = S10(112);
+            fill_round_top(bx, top, bw, g_titleH - top, S10(48), cBar);
+        } else {
+            if (i + 1 < g_tabCount && i + 1 != g_active && i != g_active) {
+                int sepX = cx + tabW;
+                if (sepX >= vpL && sepX < vpR)
+                    fill_rect(sepX, S10(176), S10(8), S10(160), PX(0x32, 0x32, 0x32));
+            }
+        }
+        wchar_t tbuf[TITLE_CAP + 2];
+        int tl = 0;
+        for (const wchar_t* p = t->title; *p && tl < TITLE_CAP; p++) tbuf[tl++] = *p;
+        HFONT f = active ? gfx.ui14semi : gfx.ui12;
+        u32 fg = active ? cText : cInactive;
+        int tx = cx + S10(96);
+        int clipL = vpL, clipR = vpR;
+        int titleW = active ? (t->dirty ? S10(336) : (tabW - S10(96) - S10(24))) : S10(656);
+        if (titleW < 8) titleW = 8;
+        /* ellipsize cleanly instead of slicing a glyph */
+        if (text_width_w(f, tbuf, tl) > titleW) {
+            int wEll = text_width_w(f, L"…", 1);
+            while (tl > 0 && text_width_w(f, tbuf, tl) + wEll > titleW) tl--;
+            tbuf[tl++] = L'…';
+        }
+        int c2 = tx + titleW;
+        if (c2 < clipR) clipR = c2;
+        if (clipR < clipL) clipR = clipL;
+        gdi_text_w(f, tx, tabTextY, tbuf, tl, fg, clipL, 0, clipR, g_titleH);
+        if (active && t->dirty) {
+            aa_circle(cx + S10(600), S10(258), 3, PX(0x9F, 0x9F, 0x9F));
+        }
+    }
+    if (overflow) {
+        int cwCover = tab_cover_w();
+        fill_rect(vpL, S10(96), cwCover, S10(320), cBg);
+        fill_rect(vpR - cwCover, S10(96), cwCover, S10(320), cBg);
+        draw_triangle(ox + S10(624), S10(240), S10(72), S10(80), 0, cInactive);
+        draw_triangle(ox + S10(3848), S10(240), S10(64), S10(80), 1, cInactive);
+    }
+    /* add tab plus */
+    int plusCx = ox + S10(4304);
+    fill_rect(plusCx - 6, 33, 13, 2, cText);
+    fill_rect(plusCx - 1, 28, 2, 12, cText);
+
+    /* title icon */
+    if (gfx.icon20)
+        DrawIconEx(gfx.memDC, ox + S10(152), S10(176), gfx.icon20, S(16), S(16), 0, 0, DI_NORMAL);
+
+    /* caption buttons */
+    int activeWin = (GetForegroundWindow() == g_hwnd);
+    u32 capCol = activeWin ? PX(0xE1, 0xE1, 0xE1) : PX(0x79, 0x79, 0x79);
+    fill_rect(ox + 629, 18, 12, 1, capCol);
+    fill_rect(ox + 687, 13, 12, 1, capCol);
+    fill_rect(ox + 687, 24, 12, 1, capCol);
+    fill_rect(ox + 687, 13, 1, 12, capCol);
+    fill_rect(ox + 698, 13, 1, 12, capCol);
+    for (int d = 0; d < 12; d++) {
+        fill_rect(ox + 746 + d, 13 + d, 1, 1, capCol);
+        fill_rect(ox + 757 - d, 13 + d, 1, 1, capCol);
+    }
+
+    /* menu bar */
+    int menuYText = g_menuY + S(9) - 2;
+    gdi_text(gfx.ui14, ox + S10(144), menuYText, L"Ficheiro", cSoft, ox, g_menuY, ox + g_contentW, g_editorTop);
+    gdi_text(gfx.ui14, ox + S10(912), menuYText, L"Editar", cSoft, ox, g_menuY, ox + g_contentW, g_editorTop);
+    gdi_text(gfx.ui14, ox + S10(1552), menuYText, L"Ver", cSoft, ox, g_menuY, ox + g_contentW, g_editorTop);
+    gdi_text(gfx.ui14semi, ox + S10(2288) - 1, menuYText - S(3) + 1, L"H1", cSoft, ox, g_menuY, ox + g_contentW, g_editorTop);
+    draw_chevron_down(ox + 317, 68, 11, 5, cSoft);
+    /* list icon (antialiased) */
+    for (int r = 0; r < 3; r++) {
+        int yy = 65 + (r == 0 ? 0 : (r == 1 ? 5 : 9));
+        aa_circle(ox + 359, yy + 1, 1, cSoft);
+        fill_rect(ox + 363, yy, 13, 2, cSoft);
+    }
+    draw_chevron_down(ox + 388, 68, 11, 5, cSoft);
+    gdi_text(gfx.ui18semi, ox + 427, menuYText - 6, L"B", PX(0x99, 0xEB, 0xFF), ox, g_menuY, ox + g_contentW, g_editorTop);
+    /* italic I with top/bottom bars + AA slanted stem */
+    fill_rect(ox + 472, 64, 10, 2, cSoft);
+    fill_rect(ox + 468, 78, 10, 2, cSoft);
+    aa_line(ox + 477, 66, ox + 473, 78, 2, cSoft);
+    aa_circle(ox + 509, 72, 1, cSoft);
+    aa_circle(ox + 515, 72, 1, cSoft);
+    aa_circle(ox + 521, 72, 1, cSoft);
+
+    /* editor */
+    int padL = ox + S10(168);
+    Tab* t = g_tabCount > 0 ? &g_tabs[g_active] : 0;
+    if (t && t->loaded) {
+        u32 lineStart = t->topOffset;
+        if (lineStart > t->pt.total) lineStart = 0;
+        int y = g_editorTop + S(16) - 1;
+        u32 selA = t->anchor, selC = t->caret;
+        u32 selS = selA < selC ? selA : selC;
+        u32 selE = selA < selC ? selC : selA;
+        u8 line[2048];
+        int maxLines = count_visible_lines() + 1;
+        for (int row = 0; row < maxLines && y <= g_editorBottom; row++) {
+            u32 outLen = 0, lineBytes = 0, next = t->pt.total;
+            pt_next_line(&t->pt, lineStart, line, 2040, &outLen, &lineBytes, &next);
+            u32 lineEnd = lineStart + lineBytes;
+            u32 dispLen = outLen;
+            if (dispLen > 0 && line[dispLen - 1] == '\r') dispLen--;
+            if (selS != selE && selS < next && selE > lineStart) {
+                u32 a = selS > lineStart ? selS : lineStart;
+                u32 b = selE < next ? selE : next;
+                if (b > a) {
+                    int cx1 = padL + (int)(a - lineStart) * g_cw;
+                    int cx2 = padL + (int)(b - lineStart) * g_cw;
+                    if (cx2 > cx1) fill_rect(cx1, y, cx2 - cx1, g_lineH, cSel);
+                }
+            }
+            u8 disp[2048];
+            u32 dl = 0;
+            u32 col = 0;
+            for (u32 i = 0; i < dispLen && dl + 8 < sizeof(disp); i++) {
+                u8 ch = line[i];
+                if (ch == '\t') {
+                    u32 to = 8 - (col & 7);
+                    while (to-- && dl < sizeof(disp)) { disp[dl++] = ' '; col++; }
+                } else { disp[dl++] = ch; col++; }
+            }
+            draw_text(padL, y, disp, dl, cText, cEditor, ox + g_contentW - 2);
+            if (t->caret >= lineStart && t->caret <= lineEnd) {
+                int cxp = padL;
+                if (t->caret > lineStart) {
+                    u32 visBytes = t->caret - lineStart;
+                    if (visBytes > dispLen) visBytes = dispLen;
+                    cxp = padL + (int)visBytes * g_cw;
+                }
+                fill_rect(cxp, y, 2, g_lineH, cText);
+            }
+            y += g_lineH;
+            if (next >= t->pt.total) break;
+            if (next <= lineStart) break;
+            lineStart = next;
+        }
+    }
+
+    /* status bar */
+    int stTop = g_statusTop;
+    int stTextY = g_statusTop + S10(88) - 1;
+    fill_rect(ox + S10(960), stTop + S10(80), 1, S10(160), cSep);
+    fill_rect(ox + S10(2088), stTop + S10(80), 1, S10(160), cSep);
+    fill_rect(ox + S10(3232), stTop + S10(80), 1, S10(160), cSep);
+    fill_rect(ox + S10(3912), stTop + S10(80), 1, S10(160), cSep);
+    fill_rect(ox + S10(5048), stTop + S10(80), 1, S10(160), cSep);
+    if (t) {
+        int line = 1, col = 1; u32 chars = 0;
+        if (t->loaded) status_strings(t, &line, &col, &chars);
+        wchar_t sbuf[160]; int bn = 0;
+        wappend(sbuf, &bn, L"Ln "); wappend_int(sbuf, &bn, line);
+        wappend(sbuf, &bn, L", Col "); wappend_int(sbuf, &bn, col);
+        gdi_text_w(gfx.ui12, ox + S10(224), stTextY, sbuf, bn, cStatus, ox, stTop, ox + g_contentW, g_editorBottom + g_statusH + 4);
+        bn = 0; wappend_int(sbuf, &bn, (int)chars); wappend(sbuf, &bn, L" carateres");
+        gdi_text_w(gfx.ui12, ox + S10(1048), stTextY, sbuf, bn, cStatus, ox, stTop, ox + g_contentW, g_editorBottom + g_statusH + 4);
+        gdi_text(gfx.ui12bold, ox + S10(2184), stTextY, L"AA", cStatus, ox, stTop, ox + g_contentW, g_editorBottom + g_statusH + 4);
+        gdi_text(gfx.ui12, ox + S10(2384), stTextY, L"Formatado", cStatus, ox, stTop, ox + g_contentW, g_editorBottom + g_statusH + 4);
+        gdi_text(gfx.ui12, ox + S10(3344) + 1, stTextY, L"100%", cStatus, ox, stTop, ox + g_contentW, g_editorBottom + g_statusH + 4);
+        const wchar_t* nls = L"Windows (CRLF)";
+        if (t->newline == 2) nls = L"Macintosh (CR)";
+        else if (t->newline == 3) nls = L"Unix (LF)";
+        gdi_text(gfx.ui12, ox + S10(4024) + 1, stTextY, nls, cStatus, ox, stTop, ox + g_contentW, g_editorBottom + g_statusH + 4);
+        gdi_text(gfx.ui12, ox + S10(5160) + 1, stTextY, L"UTF-8", cStatus, ox, stTop, ox + g_contentW, g_editorBottom + g_statusH + 4);
+    }
+    GdiFlush();
+}
+
+static void ensure_caret_visible_and_redraw(void) {
+    Tab* t = &g_tabs[g_active];
+    scroll_to_caret(t);
+    redraw();
+}
+
+static void set_caret(Tab* t, u32 pos, int extend) {
+    if (pos > t->pt.total) pos = t->pt.total;
+    t->caret = pos;
+    if (!extend) t->anchor = pos;
+    ensure_caret_visible_and_redraw();
+}
+
+static u32 clamp_pos(Tab* t, u32 p) { return p > t->pt.total ? t->pt.total : p; }
+
+static void insert_utf8(Tab* t, const u8* s, u32 n, int coalesce) {
+    if (t->anchor != t->caret) {
+        u32 a = t->anchor < t->caret ? t->anchor : t->caret;
+        u32 c = t->anchor < t->caret ? t->caret : t->anchor;
+        delete_selection(t);
+        t->anchor = a; t->caret = a;
+    }
+    u32 pos = clamp_pos(t, t->caret);
+    tab_edit(t, pos, 0, s, n, coalesce);
+    ensure_caret_visible_and_redraw();
+}
+
+static void insert_wchar(Tab* t, wchar_t wc) {
+    u8 buf[4]; u32 n = 0;
+    if (wc == L'\r') {
+        if (t->newline == 3) buf[0] = '\n', n = 1;
+        else if (t->newline == 2) buf[0] = '\r', n = 1;
+        else { buf[0] = '\r'; buf[1] = '\n'; n = 2; }
+    } else if (wc == L'\t') { buf[0] = '\t'; n = 1; }
+    else if (wc < 0x80) { buf[0] = (u8)wc; n = 1; }
+    else { n = utf8_encode((u32)wc, buf); }
+    insert_utf8(t, buf, n, n == 1 && wc >= 32 && wc != L'\t');
+}
+
+static void backspace(Tab* t) {
+    if (t->anchor != t->caret) { delete_selection(t); ensure_caret_visible_and_redraw(); return; }
+    if (t->caret == 0) return;
+    u32 pos = t->caret;
+    u32 p = pos - 1;
+    /* UTF-8 continuation */
+    while (p > 0 && (pt_byte_at(t, p) & 0xC0) == 0x80) p--;
+    tab_edit(t, p, pos - p, 0, 0, 0);
+    ensure_caret_visible_and_redraw();
+}
+static void delete_forward(Tab* t) {
+    if (t->anchor != t->caret) { delete_selection(t); ensure_caret_visible_and_redraw(); return; }
+    if (t->caret >= t->pt.total) return;
+    u32 pos = t->caret;
+    u32 p = pos + 1;
+    while (p < t->pt.total && (pt_byte_at(t, p) & 0xC0) == 0x80) p++;
+    tab_edit(t, pos, p - pos, 0, 0, 0);
+    ensure_caret_visible_and_redraw();
+}
+
+static void move_left_right(Tab* t, int dir, int extend) {
+    if (!extend && t->anchor != t->caret) {
+        u32 pos = dir < 0 ? (t->anchor < t->caret ? t->anchor : t->caret) : (t->anchor < t->caret ? t->caret : t->anchor);
+        set_caret(t, pos, 0); return;
+    }
+    if (dir < 0) {
+        if (t->caret == 0) return;
+        u32 p = t->caret - 1;
+        while (p > 0 && (pt_byte_at(t, p) & 0xC0) == 0x80) p--;
+        set_caret(t, p, extend);
+    } else {
+        if (t->caret >= t->pt.total) return;
+        u32 p = t->caret + 1;
+        while (p < t->pt.total && (pt_byte_at(t, p) & 0xC0) == 0x80) p++;
+        set_caret(t, p, extend);
+    }
+}
+
+static u32 pt_byte_at(Tab* t, u32 pos) {
+    if (pos >= t->pt.total) return 0;
+    u8 b = 0; pt_copy(&t->pt, pos, 1, &b); return b;
+}
+
+static void move_line(Tab* t, int dir, int extend) {
+    u32 lineStart = pt_line_start(&t->pt, t->caret);
+    u32 col = t->caret - lineStart;
+    if (dir < 0) {
+        u32 prev = pt_prev_line_start(&t->pt, lineStart);
+        if (prev == 0xFFFFFFFFu) { set_caret(t, 0, extend); return; }
+        u32 lineEnd = pt_line_end(&t->pt, prev, 0);
+        u32 maxCol = lineEnd - prev;
+        u32 np = prev + (col < maxCol ? col : maxCol);
+        set_caret(t, np, extend);
+    } else {
+        u32 next = 0;
+        pt_line_end(&t->pt, lineStart, &next);
+        if (next >= t->pt.total) {
+            u32 end = pt_line_end(&t->pt, lineStart, 0);
+            set_caret(t, end, extend); return;
+        }
+        u32 lineEnd = pt_line_end(&t->pt, next, 0);
+        u32 maxCol = lineEnd - next;
+        u32 np = next + (col < maxCol ? col : maxCol);
+        set_caret(t, np, extend);
+    }
+}
+
+static void copy_selection(Tab* t, int cut) {
+    u32 a = t->anchor, c = t->caret;
+    if (a == c) return;
+    if (a > c) { u32 tmp = a; a = c; c = tmp; }
+    if (c > t->pt.total) c = t->pt.total;
+    u32 len = c - a;
+    if (!len) return;
+    u8* bytes = (u8*)xalloc(len + 1);
+    pt_copy(&t->pt, a, len, bytes);
+    int wc = MultiByteToWideChar(CP_UTF8, 0, (const char*)bytes, (int)len, 0, 0);
+    wchar_t* wz = (wchar_t*)xalloc((size_t)(wc + 1) * sizeof(wchar_t));
+    if (wc > 0) MultiByteToWideChar(CP_UTF8, 0, (const char*)bytes, (int)len, wz, wc);
+    wz[wc] = 0;
+    if (OpenClipboard(g_hwnd)) {
+        EmptyClipboard();
+        HGLOBAL hg = GlobalAlloc(GMEM_MOVEABLE, (size_t)(wc + 1) * sizeof(wchar_t));
+        if (hg) {
+            void* dst = GlobalLock(hg);
+            if (dst) { memcpy(dst, wz, (size_t)(wc + 1) * sizeof(wchar_t)); GlobalUnlock(hg); SetClipboardData(CF_UNICODETEXT, hg); }
+        }
+        CloseClipboard();
+    }
+    xfree(wz); xfree(bytes);
+    if (cut) {
+        tab_edit(t, a, len, 0, 0, 0);
+        ensure_caret_visible_and_redraw();
+    }
+}
+
+static void paste_clipboard(Tab* t) {
+    if (!OpenClipboard(g_hwnd)) return;
+    HANDLE h = GetClipboardData(CF_UNICODETEXT);
+    if (h) {
+        const wchar_t* ws = (const wchar_t*)GlobalLock(h);
+        if (ws) {
+            u32 wc = wlen(ws);
+            int n = WideCharToMultiByte(CP_UTF8, 0, ws, (int)wc, 0, 0, 0, 0);
+            if (n > 0) {
+                u8* bytes = (u8*)xalloc(n);
+                WideCharToMultiByte(CP_UTF8, 0, ws, (int)wc, (char*)bytes, n, 0, 0);
+                if (t->anchor != t->caret) delete_selection(t);
+                tab_edit(t, clamp_pos(t, t->caret), 0, bytes, (u32)n, 0);
+                xfree(bytes);
+                ensure_caret_visible_and_redraw();
+            }
+            GlobalUnlock(h);
+        }
+    }
+    CloseClipboard();
+}
+
+static void wheel_scroll(int deltaLines) {
+    Tab* t = &g_tabs[g_active];
+    if (!t->loaded) return;
+    if (deltaLines > 0) {
+        for (int i = 0; i < deltaLines; i++) {
+            u32 prev = pt_prev_line_start(&t->pt, t->topOffset);
+            if (prev == 0xFFFFFFFFu) break;
+            t->topOffset = prev;
+        }
+    } else {
+        for (int i = 0; i < -deltaLines; i++) {
+            u8 tmp[1]; u32 next = t->topOffset;
+            pt_next_line(&t->pt, t->topOffset, tmp, 0, 0, 0, &next);
+            if (next <= t->topOffset || next > t->pt.total) break;
+            t->topOffset = next;
+        }
+    }
+    redraw();
+}
+
+static int hit_tab(int mx, int my, int* outClose) {
+    *outClose = 0;
+    int vpL = tab_viewport_l(), vpR = tab_viewport_r();
+    if (my < S10(96) || my > S10(416)) return -1;
+    if (mx < vpL || mx >= vpR) return -1;
+    if (tab_overflow()) {
+        if (mx < vpL + tab_cover_w() || mx >= vpR - tab_cover_w()) return -1;
+    }
+    int tabW = g_tabW;
+    for (int i = 0; i < g_tabCount; i++) {
+        int cx = tab_cell_x(i);
+        if (mx >= cx && mx < cx + tabW) {
+            if (i == g_active && mx > cx + tabW - S(20)) *outClose = 1;
+            return i;
+        }
+    }
+    return -1;
+}
+
+static void click_editor(int mx, int my, int extend) {
+    Tab* t = &g_tabs[g_active];
+    if (!t->loaded) return;
+    int padL = g_ox + S10(168);
+    int startY = g_editorTop + S(16) - 1;
+    int row = (my - startY) / g_lineH;
+    if (row < 0) row = 0;
+    u32 lineStart = t->topOffset;
+    u8 tmp[1]; u32 next = lineStart;
+    for (int i = 0; i < row; i++) {
+        pt_next_line(&t->pt, lineStart, tmp, 0, 0, 0, &next);
+        if (next <= lineStart) break;
+        lineStart = next;
+        if (lineStart >= t->pt.total) break;
+    }
+    u32 lineEnd = pt_line_end(&t->pt, lineStart, 0);
+    int col = (mx - padL) / g_contentW;
+    if (col < 0) col = 0;
+    u32 pos = lineStart + (u32)col;
+    if (pos > lineEnd) pos = lineEnd;
+    t->caret = pos;
+    if (!extend) t->anchor = pos;
+    ensure_caret_visible_and_redraw();
+}
+
+static void load_active_after_show(void) {
+    /* apply dark titlebar dynamically after ShowWindow (keeps launch link minimal) */
+    HMODULE dwm = LoadLibraryW(L"dwmapi.dll");
+    if (dwm) {
+        typedef HRESULT (WINAPI *PDwmSetWindowAttribute)(HWND, DWORD, LPCVOID, DWORD);
+        PDwmSetWindowAttribute fn = (PDwmSetWindowAttribute)(void*)GetProcAddress(dwm, "DwmSetWindowAttribute");
+        if (fn) {
+            BOOL en = TRUE;
+            fn(g_hwnd, 20, &en, sizeof(en));
+            fn(g_hwnd, 19, &en, sizeof(en));
+            DWORD corner = 1; /* DWMWCP_DONOTROUND - avoid clipped/glitched corners */
+            fn(g_hwnd, 33, &corner, sizeof(corner));
+            COLORREF borderCol = RGB(0x20, 0x20, 0x20);
+            fn(g_hwnd, 34, &borderCol, sizeof(borderCol));
+        }
+    }
+    /* background is rendered dark anyway */
+    if (g_tabCount > 0 && !g_tabs[g_active].loaded) {
+        Tab* t = &g_tabs[g_active];
+        load_tab_file(t);
+        t->topOffset = 0;
+        if (t->caret > t->pt.total) t->caret = t->pt.total;
+        if (t->anchor > t->pt.total) t->anchor = t->pt.total;
+        update_window_title();
+        redraw();
+    }
+    SetTimer(g_hwnd, 1, 120, 0);
+}
+
+static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    switch (msg) {
+    case WM_CREATE:
+        g_hwnd = hwnd;
+        g_dpi = GetDpiForWindow(hwnd);
+        gfx_init();
+        {
+            HICON ic = (HICON)LoadImageW(g_inst, MAKEINTRESOURCEW(1), IMAGE_ICON, GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON), LR_DEFAULTCOLOR);
+            HICON ics = (HICON)LoadImageW(g_inst, MAKEINTRESOURCEW(1), IMAGE_ICON, GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_DEFAULTCOLOR);
+            if (ic) SendMessageW(hwnd, WM_SETICON, ICON_BIG, (LPARAM)ic);
+            if (ics) SendMessageW(hwnd, WM_SETICON, ICON_SMALL, (LPARAM)ics);
+        }
+        compute_layout();
+        ensure_tab_visible();
+        PostMessageW(hwnd, WM_APP + 1, 0, 0);
+        return 0;
+    case WM_NCCALCSIZE:
+        if (wp) return 0;
+        break;
+    case WM_GETMINMAXINFO: {
+        MINMAXINFO* mmi = (MINMAXINFO*)lp;
+        mmi->ptMinTrackSize.x = S10(3430);
+        mmi->ptMinTrackSize.y = S10(2880);
+        HMONITOR mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        MONITORINFO mi;
+        memset(&mi, 0, sizeof(mi));
+        mi.cbSize = sizeof(mi);
+        if (GetMonitorInfoW(mon, &mi)) {
+            mmi->ptMaxPosition.x = mi.rcWork.left - mi.rcMonitor.left;
+            mmi->ptMaxPosition.y = mi.rcWork.top - mi.rcMonitor.top;
+            mmi->ptMaxSize.x = mi.rcWork.right - mi.rcWork.left;
+            mmi->ptMaxSize.y = mi.rcWork.bottom - mi.rcWork.top;
+        }
+        return 0;
+    }
+    case WM_NCHITTEST: {
+        POINT p; p.x = (short)(lp & 0xFFFF); p.y = (short)((lp >> 16) & 0xFFFF);
+        ScreenToClient(hwnd, &p);
+        if (!IsZoomed(hwnd)) {
+            int M = g_margin ? g_margin : S10(64);
+            if (p.y >= g_height - M && p.x < M) return HTBOTTOMLEFT;
+            if (p.y >= g_height - M && p.x >= g_width - M) return HTBOTTOMRIGHT;
+            if (p.x < M) return HTLEFT;
+            if (p.x >= g_width - M) return HTRIGHT;
+            if (p.y >= g_height - M) return HTBOTTOM;
+            if (p.y < 2) return HTTOP;
+        }
+        int ccx = p.x - g_ox;
+        if (p.y >= 0 && p.y <= g_titleH) {
+            int inPane = ccx >= S10(400) && ccx < S10(4472);
+            int inCap = ccx >= S10(4844) && ccx < S10(4844) + 3 * S10(464);
+            if (!inPane && !inCap) return HTCAPTION;
+        }
+        return HTCLIENT;
+    }
+    case WM_APP + 1:
+        load_active_after_show();
+        return 0;
+    case WM_TIMER:
+        if (wp == 1) {
+            KillTimer(hwnd, 1);
+            SetProcessWorkingSetSize(GetCurrentProcess(), (SIZE_T)-1, (SIZE_T)-1);
+        }
+        return 0;
+    case WM_SIZE:
+        compute_layout();
+        gfx_resize(g_width, g_height);
+        ensure_tab_visible();
+        redraw();
+        return 0;
+    case WM_ERASEBKGND:
+        return 1;
+    case WM_PAINT: {
+        PAINTSTRUCT ps;
+        HDC dc = BeginPaint(hwnd, &ps);
+        if (gfx.bits) render_frame();
+        if (gfx.bits) BitBlt(dc, 0, 0, g_width, g_height, gfx.memDC, 0, 0, SRCCOPY);
+        EndPaint(hwnd, &ps);
+        return 0;
+    }
+    case WM_SETFOCUS:
+    case WM_KILLFOCUS:
+        redraw();
+        return 0;
+    case WM_LBUTTONDOWN: {
+        int mx = (short)(lp & 0xFFFF), my = (short)((lp >> 16) & 0xFFFF);
+        SetFocus(hwnd);
+        int ccx = mx - g_ox;
+        if (my >= 0 && my <= S10(320)) {
+            int bw = S10(464);
+            int minX = S10(4844), maxX = S10(5308), closeX = S10(5780);
+            if (ccx >= minX && ccx < minX + bw) { ShowWindow(hwnd, SW_MINIMIZE); return 0; }
+            if (ccx >= maxX && ccx < maxX + bw) { ShowWindow(hwnd, IsZoomed(hwnd) ? SW_RESTORE : SW_MAXIMIZE); return 0; }
+            if (ccx >= closeX && ccx < closeX + bw) { PostMessageW(hwnd, WM_CLOSE, 0, 0); return 0; }
+        }
+        if (my >= 0 && my <= g_titleH) {
+            int vpL = tab_viewport_l(), vpR = tab_viewport_r();
+            if (tab_overflow()) {
+                int cov = tab_cover_w();
+                if (mx >= vpL && mx < vpL + cov) {
+                    g_tabOffPx -= 3 * g_tabW; if (g_tabOffPx < 0) g_tabOffPx = 0; redraw(); return 0;
+                }
+                if (mx >= vpR - cov && mx < vpR) {
+                    int max = tab_max_off();
+                    g_tabOffPx += 3 * g_tabW; if (g_tabOffPx > max) g_tabOffPx = max; redraw(); return 0;
+                }
+            }
+            if (ccx >= S10(4152) && ccx < S10(4152) + S10(320) && my >= S10(152) && my <= S10(392)) {
+                new_tab(); return 0;
+            }
+            int close = 0;
+            int ti = hit_tab(mx, my, &close);
+            if (ti >= 0) { if (close) close_tab(ti); else select_tab(ti); }
+            return 0;
+        }
+        if (my >= g_editorTop && my < g_editorBottom) {
+            click_editor(mx, my, (GetKeyState(VK_SHIFT) & 0x8000) != 0);
+        }
+        return 0;
+    }
+    case WM_MOUSEWHEEL: {
+        int delta = (short)((wp >> 16) & 0xFFFF);
+        wheel_scroll(delta / 120 * 3);
+        return 0;
+    }
+    case WM_CHAR: {
+        if (g_tabCount <= 0) return 0;
+        ensure_active_loaded();
+        Tab* t = &g_tabs[g_active];
+        wchar_t wc = (wchar_t)wp;
+        int ctrl = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
+        if (wc == 8) { if (!ctrl) backspace(t); }
+        else if (wc == 13 || wc == 9 || wc >= 32) {
+            if (wc == 13 || wc == 9 || wc >= 32) insert_wchar(t, wc);
+        }
+        return 0;
+    }
+    case WM_KEYDOWN: {
+        if (g_tabCount <= 0) return 0;
+        ensure_active_loaded();
+        Tab* t = &g_tabs[g_active];
+        int ctrl = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
+        int shift = (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
+        if (ctrl) {
+            switch (wp) {
+            case 'N': case 'T': new_tab(); return 0;
+            case 'O': open_file_dialog(); return 0;
+            case 'S': tab_save(t, shift); update_window_title(); redraw(); return 0;
+            case 'W': close_tab(g_active); return 0;
+            case VK_TAB:
+                if (g_tabCount > 1) select_tab((g_active + (shift ? g_tabCount - 1 : 1)) % g_tabCount);
+                return 0;
+            case 'A':
+                t->anchor = 0; t->caret = t->pt.total; ensure_caret_visible_and_redraw(); return 0;
+            case 'C': copy_selection(t, 0); return 0;
+            case 'X': copy_selection(t, 1); return 0;
+            case 'V': paste_clipboard(t); return 0;
+            case 'Z': tab_undo(t); ensure_caret_visible_and_redraw(); return 0;
+            case 'Y': tab_redo(t); ensure_caret_visible_and_redraw(); return 0;
+            case VK_HOME: set_caret(t, 0, shift); return 0;
+            case VK_END: set_caret(t, t->pt.total, shift); return 0;
+            }
+            return 0;
+        }
+        switch (wp) {
+        case VK_LEFT: move_left_right(t, -1, shift); return 0;
+        case VK_RIGHT: move_left_right(t, 1, shift); return 0;
+        case VK_UP: move_line(t, -1, shift); return 0;
+        case VK_DOWN: move_line(t, 1, shift); return 0;
+        case VK_HOME: {
+            u32 ls = pt_line_start(&t->pt, t->caret);
+            set_caret(t, ls, shift); return 0;
+        }
+        case VK_END: {
+            u32 le = pt_line_end(&t->pt, pt_line_start(&t->pt, t->caret), 0);
+            set_caret(t, le, shift); return 0;
+        }
+        case VK_DELETE: delete_forward(t); return 0;
+        case VK_PRIOR: wheel_scroll(-count_visible_lines()); return 0;
+        case VK_NEXT: wheel_scroll(count_visible_lines()); return 0;
+        }
+        return 0;
+    }
+    case WM_CLOSE:
+        if (!g_closing) {
+            for (int i = 0; i < g_tabCount; i++) {
+                Tab* t = &g_tabs[i];
+                if (!t->dirty) continue;
+                wchar_t msg[TITLE_CAP + 120];
+                int mi = 0;
+                const wchar_t* pre = L"Do you want to save changes to ";
+                for (const wchar_t* p = pre; *p; p++) msg[mi++] = *p;
+                for (const wchar_t* p = t->title; *p && mi < TITLE_CAP + 60; p++) msg[mi++] = *p;
+                msg[mi++] = L'?'; msg[mi] = 0;
+                int r = MessageBoxW(hwnd, msg, L"Notepad", MB_YESNOCANCEL | MB_ICONWARNING);
+                if (r == IDCANCEL) return 0;
+                if (r == IDYES) {
+                    int prev = g_active;
+                    g_active = i;
+                    if (!tab_save(t, 0)) { g_active = prev; return 0; }
+                    g_active = prev;
+                }
+            }
+            g_closing = 1;
+            if (g_needSessionSave) save_session();
+        }
+        DestroyWindow(hwnd);
+        return 0;
+    case WM_DESTROY:
+        PostQuitMessage(0);
+        return 0;
+    }
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+/* ---------------- entry ---------------- */
+static void parse_command_line(wchar_t* firstFile, u32 cap) {
+    firstFile[0] = 0;
+    const wchar_t* cmd = GetCommandLineW();
+    if (!cmd) return;
+    const wchar_t* p = cmd;
+    int argIndex = 0;
+    while (*p) {
+        while (*p == L' ' || *p == L'\t') p++;
+        if (!*p) break;
+        wchar_t arg[PATH_CAP];
+        u32 n = 0;
+        if (*p == L'"') {
+            p++;
+            while (*p && *p != L'"' && n + 1 < PATH_CAP) arg[n++] = *p++;
+            if (*p == L'"') p++;
+        } else {
+            while (*p && *p != L' ' && *p != L'\t' && n + 1 < PATH_CAP) arg[n++] = *p++;
+        }
+        arg[n] = 0;
+        if (argIndex > 0) {
+            if (arg[0] == L'-' && arg[1] == L'z' && arg[2] == 0) {
+                /* skip -z marker from IFEO redirect; also skip following notepad.exe token if present */
+                while (*p == L' ' || *p == L'\t') p++;
+                if (*p) {
+                    wchar_t next[256]; u32 nn = 0;
+                    const wchar_t* q = p;
+                    if (*q == L'"') { q++; while (*q && *q != L'"' && nn + 1 < 256) next[nn++] = *q++; if (*q == L'"') q++; }
+                    else { while (*q && *q != L' ' && *q != L'\t' && nn + 1 < 256) next[nn++] = *q++; }
+                    next[nn] = 0;
+                    const wchar_t* base = next;
+                    for (const wchar_t* z = next; *z; z++) if (*z == L'\\' || *z == L'/') base = z + 1;
+                    /* if next token is notepad.exe, discard it */
+                    if (wcs_eq_i(base, L"notepad.exe")) p = q;
+                }
+                argIndex++;
+                continue;
+            }
+            if (!firstFile[0] && arg[0]) wcopy(firstFile, arg, cap);
+        }
+        argIndex++;
+    }
+}
+
+static int wcs_eq_i(const wchar_t* a, const wchar_t* b) {
+    while (*a && *b) {
+        wchar_t ca = *a, cb = *b;
+        if (ca >= L'A' && ca <= L'Z') ca += 32;
+        if (cb >= L'A' && cb <= L'Z') cb += 32;
+        if (ca != cb) return 0;
+        a++; b++;
+    }
+    return *a == 0 && *b == 0;
+}
+
+static int app_run(void) {
+    g_inst = GetModuleHandleW(0);
+    load_session();
+    wchar_t cliFile[PATH_CAP];
+    parse_command_line(cliFile, PATH_CAP);
+    if (cliFile[0]) open_path_in_tab(cliFile);
+
+    WNDCLASSEXW wc;
+    memset(&wc, 0, sizeof(wc));
+    wc.cbSize = sizeof(wc);
+    wc.style = CS_HREDRAW | CS_VREDRAW;
+    wc.lpfnWndProc = WndProc;
+    wc.hInstance = g_inst;
+    wc.hCursor = LoadCursorW(0, IDC_IBEAM);
+    wc.hIcon = LoadIconW(g_inst, MAKEINTRESOURCEW(1));
+    wc.hIconSm = wc.hIcon;
+    wc.lpszClassName = L"NativeNotepadWnd";
+    RegisterClassExW(&wc);
+
+    int dpi = GetDpiForSystem();
+    int winW = MulDiv(6384, dpi, 960);
+    int winH = MulDiv(6272, dpi, 960);
+    int wx = CW_USEDEFAULT, wy = CW_USEDEFAULT;
+    if (g_haveSavedRect) { wx = g_savedX; wy = g_savedY; winW = g_savedW; winH = g_savedH; }
+    DWORD style = WS_POPUP | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_SYSMENU | WS_CLIPCHILDREN;
+    g_hwnd = CreateWindowExW(0, L"NativeNotepadWnd", L"Notepad", style, wx, wy, winW, winH, 0, 0, g_inst, 0);
+    if (!g_hwnd) return 1;
+    g_needSessionSave = 1;
+    update_window_title();
+    ShowWindow(g_hwnd, SW_SHOW);
+    UpdateWindow(g_hwnd);
+    SetFocus(g_hwnd);
+    MSG msg;
+    while (GetMessageW(&msg, 0, 0, 0) > 0) {
+        TranslateMessage(&msg);
+        DispatchMessageW(&msg);
+    }
+    return 0;
+}
+
+void __stdcall entry(void) {
+    int r = app_run();
+    ExitProcess((UINT)r);
+}
