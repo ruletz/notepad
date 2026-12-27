@@ -15,15 +15,17 @@ Smallest/fastest standalone Win32 Notepad replacement.
 - **Startup:** `PerMonitorV2` manifest, `GetCommandLineW` custom parser (`-z` skips IFEO
   `notepad.exe` token), window shown before active-file I/O, DWM dark titlebar loaded lazily.
 - **Editing:** tabs, new/open/save/save as/close, undo/redo, selection (drag, double-click word,
-  Shift+arrows), clipboard copy/cut/paste, bold/italic wrapping, H1/list prefixes, arrows/home/end/
-  page keys, mouse wheel, Ctrl+wheel/Ctrl+± zoom, status bar (Ln/Col/chars/encoding/EOL/zoom),
+  Shift+arrows, Ctrl+Shift+word), clipboard copy/cut/paste, right-click context menu,
+  Ctrl+Left/Right word navigation, Ctrl+Backspace/Ctrl+Delete word deletion, blinking caret,
+  bold/italic wrapping, H1/list prefixes, arrows/home/end/page keys, mouse wheel,
+  Ctrl+wheel/Ctrl+± zoom, status bar (Ln/Col/chars/encoding/EOL/zoom),
   dirty title, Find/Replace bar (`Ctrl+F` prefilled from selection, `Ctrl+H`, `F3`, `Shift+F3`,
   match-case toggle, Portuguese labels/placeholders), drag-and-drop files onto the window,
   and a minimal lazy session file that also restores word wrap, zoom and per-tab formatting state.
 - **Menus:** clickable dark dropdown menus for Ficheiro, Editar, Ver, H1/Títulos, Listas and More,
   with standard Windows shortcuts, hover highlight and Escape/outside-click dismissal.
 - **Word wrap:** Ver → `Quebra de linha` toggle with checked menu item, word-boundary wrapping,
-  caret/selection/click mapping across wrapped visual rows.
+  caret/selection/click/Home/End/Up/Down mapping across wrapped visual rows with column preservation.
 - **Save warning panel:** full-size dark Windows 11-style ContentDialog overlay (505×257 DIP,
   dimmed background, slightly rounded bordered panel, wrapped Portuguese prompt, `Guardar`
   accent button, `Não guardar`, `Cancelar`; AA corners, mouse hover/click and Enter/Esc support).

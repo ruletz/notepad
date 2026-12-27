@@ -917,7 +917,11 @@ static void update_window_title(void) {
     SetWindowTextW(g_hwnd, buf);
 }
 
+static int g_focused = 0;
+static int g_caretOn = 1;
+
 static void redraw(void) {
+    g_caretOn = 1;
     if (g_hwnd) InvalidateRect(g_hwnd, 0, FALSE);
 }
 
@@ -1741,7 +1745,7 @@ static void save_session(void) {
 }
 
 /* ---------------- menus ---------------- */
-enum { M_NONE = 0, M_FILE, M_EDIT, M_VIEW, M_H1, M_LIST, M_MORE };
+enum { M_NONE = 0, M_FILE, M_EDIT, M_VIEW, M_H1, M_LIST, M_MORE, M_CTX };
 enum {
     A_NONE = 0, A_NEW, A_OPEN, A_SAVE, A_SAVEAS, A_CLOSE, A_EXIT,
     A_UNDO, A_REDO, A_CUT, A_COPY, A_PASTE, A_SELALL,
@@ -1796,6 +1800,14 @@ static const MenuItemDef menuMoreItems[] = {
     { L"Reduzir zoom", L"Ctrl+-", A_ZOOM_OUT },
     { L"Restaurar zoom", L"Ctrl+0", A_ZOOM_RESET },
 };
+static const MenuItemDef menuCtxItems[] = {
+    { L"Anular", L"Ctrl+Z", A_UNDO },
+    { L"Repetir", L"Ctrl+Y", A_REDO },
+    { L"Cortar", L"Ctrl+X", A_CUT },
+    { L"Copiar", L"Ctrl+C", A_COPY },
+    { L"Colar", L"Ctrl+V", A_PASTE },
+    { L"Selecionar tudo", L"Ctrl+A", A_SELALL },
+};
 
 static const MenuItemDef* menu_items(int id, int* count) {
     switch (id) {
@@ -1805,6 +1817,7 @@ static const MenuItemDef* menu_items(int id, int* count) {
     case M_H1: *count = (int)(sizeof(menuH1Items) / sizeof(menuH1Items[0])); return menuH1Items;
     case M_LIST: *count = (int)(sizeof(menuListItems) / sizeof(menuListItems[0])); return menuListItems;
     case M_MORE: *count = (int)(sizeof(menuMoreItems) / sizeof(menuMoreItems[0])); return menuMoreItems;
+    case M_CTX: *count = (int)(sizeof(menuCtxItems) / sizeof(menuCtxItems[0])); return menuCtxItems;
     }
     *count = 0;
     return 0;
@@ -1820,16 +1833,27 @@ static int menu_anchor_x_dip10(int id) {
     }
     return 0;
 }
+static int g_ctxX = 0, g_ctxY = 0;
 static void menu_popup_rect(int id, int* x, int* y, int* w, int* h) {
     int count = 0;
     menu_items(id, &count);
     *w = S(220);
     *h = count * S(30) + S(8);
-    int px = g_ox + S10(menu_anchor_x_dip10(id));
+    int px, py;
+    if (id == M_CTX) {
+        px = g_ctxX; py = g_ctxY;
+    } else {
+        px = g_ox + S10(menu_anchor_x_dip10(id));
+        py = g_menuY + g_menuH + S(2);
+    }
     if (px + *w > g_ox + g_contentW - 2) px = g_ox + g_contentW - 2 - *w;
     if (px < g_ox) px = g_ox;
+    if (id == M_CTX) {
+        if (py + *h > g_editorBottom) py = g_editorBottom - *h;
+        if (py < g_menuY + g_menuH) py = g_menuY + g_menuH;
+    }
     *x = px;
-    *y = g_menuY + g_menuH + S(2);
+    *y = py;
 }
 
 /* ---------------- layout / painting ---------------- */
@@ -2679,7 +2703,7 @@ static void render_frame(void) {
                         }
                     }
                     draw_text(padL, y, disp + start, clen, cText, bg, ox + g_contentW - 2);
-                    if (hasCaret && caretChunk == r) {
+                    if (hasCaret && caretChunk == r && g_focused && g_caretOn && !g_dlgActive) {
                         int cxp = padL + (int)(caretVisCol - start) * g_cw;
                         fill_rect(cxp, y + gfx.glyphTop, 1, gfx.caretH, cText);
                     }
@@ -2696,7 +2720,7 @@ static void render_frame(void) {
                     }
                 }
                 draw_text(padL, y, disp, dl, cText, cEditor, ox + g_contentW - 2);
-                if (t->caret >= lineStart && t->caret <= lineStart + rawLen) {
+                if (t->caret >= lineStart && t->caret <= lineStart + rawLen && g_focused && g_caretOn && !g_dlgActive) {
                     int cxp = padL;
                     if (t->caret > lineStart) {
                         u32 ro = t->caret - lineStart;
@@ -2806,6 +2830,71 @@ static void delete_forward(Tab* t) {
     ensure_caret_visible_and_redraw();
 }
 
+static int char_is_word(u8 c) {
+    return c == '_' || (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') ||
+           (c >= 'a' && c <= 'z') || c >= 0x80;
+}
+static u32 prev_char_pos(Tab* t, u32 pos) {
+    if (pos == 0) return 0;
+    u32 p = pos - 1;
+    while (p > 0 && (pt_byte_at(t, p) & 0xC0) == 0x80) p--;
+    return p;
+}
+static u32 next_char_pos(Tab* t, u32 pos) {
+    if (pos >= t->pt.total) return t->pt.total;
+    u32 p = pos + 1;
+    while (p < t->pt.total && (pt_byte_at(t, p) & 0xC0) == 0x80) p++;
+    return p;
+}
+static u32 word_left_pos(Tab* t, u32 pos) {
+    u32 p = clamp_pos(t, pos);
+    while (p > 0) {
+        u32 q = prev_char_pos(t, p);
+        if (char_is_word(pt_byte_at(t, q))) break;
+        p = q;
+    }
+    while (p > 0) {
+        u32 q = prev_char_pos(t, p);
+        if (!char_is_word(pt_byte_at(t, q))) break;
+        p = q;
+    }
+    return p;
+}
+static u32 word_right_pos(Tab* t, u32 pos) {
+    u32 p = clamp_pos(t, pos);
+    if (p < t->pt.total && char_is_word(pt_byte_at(t, p))) {
+        while (p < t->pt.total && char_is_word(pt_byte_at(t, p))) p = next_char_pos(t, p);
+    }
+    while (p < t->pt.total && !char_is_word(pt_byte_at(t, p))) p = next_char_pos(t, p);
+    return p;
+}
+static void move_word_left_right(Tab* t, int dir, int extend) {
+    if (!extend && t->anchor != t->caret) {
+        u32 pos = dir < 0 ? (t->anchor < t->caret ? t->anchor : t->caret)
+                          : (t->anchor < t->caret ? t->caret : t->anchor);
+        set_caret(t, pos, 0);
+        return;
+    }
+    u32 pos = dir < 0 ? word_left_pos(t, t->caret) : word_right_pos(t, t->caret);
+    set_caret(t, pos, extend);
+}
+static void delete_word_left(Tab* t) {
+    if (t->anchor != t->caret) { delete_selection(t); ensure_caret_visible_and_redraw(); return; }
+    u32 pos = clamp_pos(t, t->caret);
+    u32 target = word_left_pos(t, pos);
+    if (target >= pos) return;
+    tab_edit(t, target, pos - target, 0, 0, 0);
+    ensure_caret_visible_and_redraw();
+}
+static void delete_word_right(Tab* t) {
+    if (t->anchor != t->caret) { delete_selection(t); ensure_caret_visible_and_redraw(); return; }
+    u32 pos = clamp_pos(t, t->caret);
+    u32 target = word_right_pos(t, pos);
+    if (target <= pos) return;
+    tab_edit(t, pos, target - pos, 0, 0, 0);
+    ensure_caret_visible_and_redraw();
+}
+
 static void move_left_right(Tab* t, int dir, int extend) {
     if (!extend && t->anchor != t->caret) {
         u32 pos = dir < 0 ? (t->anchor < t->caret ? t->anchor : t->caret) : (t->anchor < t->caret ? t->caret : t->anchor);
@@ -2829,7 +2918,87 @@ static u32 pt_byte_at(Tab* t, u32 pos) {
     u8 b = 0; pt_copy(&t->pt, pos, 1, &b); return b;
 }
 
+static void line_wrap_load(Tab* t, u32 lineStart, u8* line, u8* disp, u32* starts, u32* lens,
+                           int* rows, u32* rawLen, u32* nextOut, u32* dlOut) {
+    u32 outLen = 0, lineBytes = 0, next = t->pt.total;
+    pt_next_line(&t->pt, lineStart, line, 2040, &outLen, &lineBytes, &next);
+    u32 rl = outLen;
+    if (rl > 0 && line[rl - 1] == '\r') rl--;
+    u32 dl = expand_line_disp(line, rl, disp, 2048);
+    *rawLen = rl;
+    *nextOut = next;
+    *dlOut = dl;
+    *rows = wrap_chunks_disp(disp, dl, starts, lens, 256);
+}
+static int wrap_chunk_for_col(u32 visCol, const u32* starts, const u32* lens, int rows) {
+    for (int r = 0; r < rows; r++) {
+        u32 s = starts[r], e = s + lens[r];
+        if (visCol >= s && visCol < e) return r;
+    }
+    return rows > 0 ? rows - 1 : 0;
+}
+static void move_line_visual(Tab* t, int dir, int extend) {
+    u32 lineStart = pt_line_start(&t->pt, t->caret);
+    u8 line[2048], disp[2048];
+    u32 starts[256], lens[256];
+    int rows = 0; u32 rawLen = 0, next = t->pt.total, dl = 0;
+    line_wrap_load(t, lineStart, line, disp, starts, lens, &rows, &rawLen, &next, &dl);
+    u32 rawOff = t->caret > lineStart ? t->caret - lineStart : 0;
+    if (rawOff > rawLen) rawOff = rawLen;
+    u32 visCol = raw_to_vis_col(line, rawLen, rawOff);
+    int chunk = wrap_chunk_for_col(visCol, starts, lens, rows);
+    u32 xcol = visCol > starts[chunk] ? visCol - starts[chunk] : 0;
+    if (xcol > lens[chunk]) xcol = lens[chunk];
+    u32 targetStart = lineStart;
+    int targetChunk = chunk;
+    if (dir < 0) {
+        if (chunk > 0) {
+            targetChunk = chunk - 1;
+        } else {
+            u32 prev = pt_prev_line_start(&t->pt, lineStart);
+            if (prev == 0xFFFFFFFFu) { set_caret(t, 0, extend); return; }
+            targetStart = prev;
+            line_wrap_load(t, targetStart, line, disp, starts, lens, &rows, &rawLen, &next, &dl);
+            targetChunk = rows - 1;
+        }
+    } else {
+        if (chunk + 1 < rows) {
+            targetChunk = chunk + 1;
+        } else {
+            if (next >= t->pt.total || next <= lineStart) {
+                set_caret(t, lineStart + rawLen, extend);
+                return;
+            }
+            targetStart = next;
+            line_wrap_load(t, targetStart, line, disp, starts, lens, &rows, &rawLen, &next, &dl);
+            targetChunk = 0;
+        }
+    }
+    if (targetChunk < 0) targetChunk = 0;
+    if (targetChunk >= rows) targetChunk = rows - 1;
+    u32 tx = xcol;
+    if (tx > lens[targetChunk]) tx = lens[targetChunk];
+    u32 tvis = starts[targetChunk] + tx;
+    u32 ro = vis_col_to_raw(line, rawLen, tvis);
+    set_caret(t, targetStart + ro, extend);
+}
+static void home_end_visual(Tab* t, int toEnd, int extend) {
+    u32 lineStart = pt_line_start(&t->pt, t->caret);
+    u8 line[2048], disp[2048];
+    u32 starts[256], lens[256];
+    int rows = 0; u32 rawLen = 0, next = t->pt.total, dl = 0;
+    line_wrap_load(t, lineStart, line, disp, starts, lens, &rows, &rawLen, &next, &dl);
+    u32 rawOff = t->caret > lineStart ? t->caret - lineStart : 0;
+    if (rawOff > rawLen) rawOff = rawLen;
+    u32 visCol = raw_to_vis_col(line, rawLen, rawOff);
+    int chunk = wrap_chunk_for_col(visCol, starts, lens, rows);
+    u32 tvis = toEnd ? starts[chunk] + lens[chunk] : starts[chunk];
+    u32 ro = vis_col_to_raw(line, rawLen, tvis);
+    set_caret(t, lineStart + ro, extend);
+}
+
 static void move_line(Tab* t, int dir, int extend) {
+    if (g_wordWrap) { move_line_visual(t, dir, extend); return; }
     u32 lineStart = pt_line_start(&t->pt, t->caret);
     u32 col = t->caret - lineStart;
     if (dir < 0) {
@@ -3359,6 +3528,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         }
         case WM_LBUTTONUP:
         case WM_LBUTTONDBLCLK:
+        case WM_RBUTTONDOWN:
         case WM_MOUSEWHEEL:
             return 0;
         case WM_KEYDOWN:
@@ -3396,6 +3566,11 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         if (pDragAcceptFiles) pDragAcceptFiles(hwnd, TRUE);
         gfx_init();
         if (g_zoom != 100) rebuild_editor_font();
+        {
+            UINT bt = GetCaretBlinkTime();
+            if (bt == 0 || bt == 0xFFFFFFFFu) bt = 530;
+            SetTimer(hwnd, 2, bt, 0);
+        }
         {
             HICON ic = (HICON)LoadImageW(g_inst, MAKEINTRESOURCEW(1), IMAGE_ICON, GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON), LR_DEFAULTCOLOR);
             HICON ics = (HICON)LoadImageW(g_inst, MAKEINTRESOURCEW(1), IMAGE_ICON, GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_DEFAULTCOLOR);
@@ -3452,6 +3627,9 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         if (wp == 1) {
             KillTimer(hwnd, 1);
             SetProcessWorkingSetSize(GetCurrentProcess(), (SIZE_T)-1, (SIZE_T)-1);
+        } else if (wp == 2) {
+            g_caretOn = !g_caretOn;
+            if (gfx.bits && !g_dlgActive) InvalidateRect(hwnd, 0, FALSE);
         }
         return 0;
     case WM_SIZE:
@@ -3471,7 +3649,11 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     }
     case WM_SETFOCUS:
+        g_focused = 1;
+        redraw();
+        return 0;
     case WM_KILLFOCUS:
+        g_focused = 0;
         redraw();
         return 0;
     case WM_LBUTTONDOWN: {
@@ -3570,6 +3752,24 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_LBUTTONUP:
         if (g_dragging) { g_dragging = 0; ReleaseCapture(); }
         return 0;
+    case WM_RBUTTONDOWN: {
+        if (g_dlgActive || g_tabCount <= 0) return 0;
+        int mx = (short)(lp & 0xFFFF), my = (short)((lp >> 16) & 0xFFFF);
+        if (my < g_editorTop || my >= g_editorBottom) return 0;
+        ensure_active_loaded();
+        Tab* t = &g_tabs[g_active];
+        u32 pos = editor_pos_from_mouse(mx, my);
+        u32 a = t->anchor < t->caret ? t->anchor : t->caret;
+        u32 c = t->anchor < t->caret ? t->caret : t->anchor;
+        if (t->anchor == t->caret || pos < a || pos > c) {
+            t->anchor = pos;
+            t->caret = pos;
+        }
+        g_ctxX = mx; g_ctxY = my;
+        g_menuOpen = M_CTX; g_menuHover = -1;
+        redraw();
+        return 0;
+    }
     case WM_MOUSEMOVE: {
         int mx = (short)(lp & 0xFFFF);
         int my = (short)((lp >> 16) & 0xFFFF);
@@ -3632,7 +3832,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         Tab* t = &g_tabs[g_active];
         wchar_t wc = (wchar_t)wp;
         int ctrl = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
-        if (wc == 8) { if (!ctrl) backspace(t); }
+        if (wc == 8) { if (ctrl) delete_word_left(t); else backspace(t); }
         else if (wc == 13 || wc == 9 || wc >= 32) {
             if (wc == 13 || wc == 9 || wc >= 32) insert_wchar(t, wc);
         }
@@ -3677,6 +3877,9 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             case 'Y': tab_redo(t); ensure_caret_visible_and_redraw(); return 0;
             case VK_HOME: set_caret(t, 0, shift); return 0;
             case VK_END: set_caret(t, t->pt.total, shift); return 0;
+            case VK_LEFT: move_word_left_right(t, -1, shift); return 0;
+            case VK_RIGHT: move_word_left_right(t, 1, shift); return 0;
+            case VK_DELETE: delete_word_right(t); return 0;
             }
             return 0;
         }
@@ -3687,10 +3890,12 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         case VK_UP: move_line(t, -1, shift); return 0;
         case VK_DOWN: move_line(t, 1, shift); return 0;
         case VK_HOME: {
+            if (g_wordWrap) { home_end_visual(t, 0, shift); return 0; }
             u32 ls = pt_line_start(&t->pt, t->caret);
             set_caret(t, ls, shift); return 0;
         }
         case VK_END: {
+            if (g_wordWrap) { home_end_visual(t, 1, shift); return 0; }
             u32 le = pt_line_end(&t->pt, pt_line_start(&t->pt, t->caret), 0);
             set_caret(t, le, shift); return 0;
         }
