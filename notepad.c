@@ -3790,7 +3790,7 @@ static void close_find(void) {
     redraw();
 }
 static void find_step(int dir) {
-    if (g_findMode == 0 || g_findLen <= 0 || g_tabCount <= 0) return;
+    if (g_findLen <= 0 || g_tabCount <= 0) return;
     Tab* t = &g_tabs[g_active];
     if (!t->loaded) return;
     char needle[1024];
