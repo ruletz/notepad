@@ -3129,6 +3129,7 @@ static void render_frame(void) {
 static void ensure_caret_visible_and_redraw(void) {
     Tab* t = &g_tabs[g_active];
     scroll_to_caret(t);
+    schedule_session_save();
     redraw();
 }
 
@@ -4391,8 +4392,15 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             }
             wchar_t* field = g_findFocus == 0 ? g_findText : g_replaceText;
             int* len = g_findFocus == 0 ? &g_findLen : &g_replaceLen;
-            if (wc == 8) { if (*len > 0) (*len)--; }
-            else if (wc >= 32 && wc != 127 && *len < 255) { field[(*len)++] = wc; }
+            if (wc == 8) {
+                int ctrl = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
+                if (ctrl && *len > 0) {
+                    while (*len > 0 && field[*len - 1] == L' ') (*len)--;
+                    while (*len > 0 && field[*len - 1] != L' ') (*len)--;
+                } else if (*len > 0) (*len)--;
+                field[*len] = 0;
+            }
+            else if (wc >= 32 && wc != 127 && *len < 255) { field[(*len)++] = wc; field[*len] = 0; }
             redraw();
             return 0;
         }
