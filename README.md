@@ -12,7 +12,8 @@ Smallest/fastest standalone Win32 Notepad replacement.
   coalescing in the append buffer.
 - **Files:** `ReadFile` under 2 MB, `MapViewOfFile` for large files (rebased to a heap buffer
   before saving so large mapped files save in place safely); newline detection is a
-  lazy 64 KB prefix scan. Multi-file Open dialog; encoding detection/preservation for
+  lazy 64 KB prefix scan. Multi-file Open dialog (32K multiselect buffer); encoding
+  detection/preservation for
   UTF-8, UTF-8 BOM, UTF-16 LE/BE and ANSI (including mapped large files) with correct status
   labels and save encoding.
 - **Startup:** `PerMonitorV2` manifest, `GetCommandLineW` custom parser (`-z` skips IFEO

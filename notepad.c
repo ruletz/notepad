@@ -1741,7 +1741,7 @@ static void print_tab(Tab* t) {
 static void open_file_dialog(void) {
     ensure_comdlg();
     if (!pGetOpen) return;
-    wchar_t file[PATH_CAP];
+    wchar_t* file = (wchar_t*)xalloc(32768 * sizeof(wchar_t));
     file[0] = 0;
     OPENFILENAMEW ofn;
     memset(&ofn, 0, sizeof(ofn));
@@ -1749,7 +1749,7 @@ static void open_file_dialog(void) {
     ofn.hwndOwner = g_hwnd;
     ofn.lpstrFilter = L"Text documents (*.txt)\0*.txt\0All files (*.*)\0*.*\0";
     ofn.lpstrFile = file;
-    ofn.nMaxFile = PATH_CAP;
+    ofn.nMaxFile = 32768;
     ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_ALLOWMULTISELECT | OFN_EXPLORER;
     if (pGetOpen(&ofn)) {
         u32 fl = wlen(file);
@@ -1772,6 +1772,7 @@ static void open_file_dialog(void) {
             }
         } else open_path_in_tab(file);
     }
+    xfree(file);
 }
 
 static void new_tab(void) {
