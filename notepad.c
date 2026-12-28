@@ -669,6 +669,8 @@ typedef struct Tab {
     int redoCount;
     u32 charCache;
     int charCacheValid;
+    u32 maxColsCache;
+    int maxColsValid;
 } Tab;
 
 static Tab g_tabs[MAX_TABS];
@@ -977,6 +979,7 @@ static void tab_edit(Tab* t, u32 pos, u32 delLen, const u8* ins, u32 insLen, int
     t->anchor = t->caret;
     t->dirty = 1;
     t->charCacheValid = 0;
+    t->maxColsValid = 0;
     schedule_session_save();
     update_window_title();
 }
@@ -998,6 +1001,7 @@ static void tab_undo(Tab* t) {
     t->anchor = t->caret;
     t->dirty = 1;
     t->charCacheValid = 0;
+    t->maxColsValid = 0;
     schedule_session_save();
     if (t->redoCount >= MAX_UNDO) { xfree(t->redo[0].del); xfree(t->redo[0].ins); for (int i = 1; i < MAX_UNDO; i++) t->redo[i - 1] = t->redo[i]; t->redoCount--; }
     t->redo[t->redoCount++] = op;
@@ -1011,6 +1015,7 @@ static void tab_redo(Tab* t) {
     t->anchor = t->caret;
     t->dirty = 1;
     t->charCacheValid = 0;
+    t->maxColsValid = 0;
     schedule_session_save();
     if (t->undoCount >= MAX_UNDO) { xfree(t->undo[0].del); xfree(t->undo[0].ins); for (int i = 1; i < MAX_UNDO; i++) t->undo[i - 1] = t->undo[i]; t->undoCount--; }
     t->undo[t->undoCount++] = op;
@@ -2466,18 +2471,25 @@ static void scrollbar_refresh(Tab* t) {
         g_sbActive = 1;
     }
     if (!g_wordWrap) {
-        u32 maxCols = 0, ls = 0;
-        static u8 hl[LINE_BUF];
-        int guard = 0;
-        while (guard++ < 2000000) {
-            u32 ol = 0, lb = 0, nx = t->pt.total;
-            pt_next_line(&t->pt, ls, hl, LINE_BUF - 8, &ol, &lb, &nx);
-            u32 rl = ol;
-            if (rl > 0 && hl[rl - 1] == '\r') rl--;
-            u32 dl = line_disp_len(hl, rl);
-            if (dl > maxCols) maxCols = dl;
-            if (nx <= ls || nx >= t->pt.total) break;
-            ls = nx;
+        u32 maxCols = 0;
+        if (t->maxColsValid) {
+            maxCols = t->maxColsCache;
+        } else {
+            u32 ls = 0;
+            static u8 hl[LINE_BUF];
+            int guard = 0;
+            while (guard++ < 2000000) {
+                u32 ol = 0, lb = 0, nx = t->pt.total;
+                pt_next_line(&t->pt, ls, hl, LINE_BUF - 8, &ol, &lb, &nx);
+                u32 rl = ol;
+                if (rl > 0 && hl[rl - 1] == '\r') rl--;
+                u32 dl = line_disp_len(hl, rl);
+                if (dl > maxCols) maxCols = dl;
+                if (nx <= ls || nx >= t->pt.total) break;
+                ls = nx;
+            }
+            t->maxColsCache = maxCols;
+            t->maxColsValid = 1;
         }
         int visC = g_hsVisCols;
         u32 maxOff = maxCols > (u32)visC ? maxCols - (u32)visC : 0;
