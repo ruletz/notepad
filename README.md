@@ -48,7 +48,8 @@ Smallest/fastest standalone Win32 Notepad replacement.
   auto-scrolls horizontally, Shift+wheel scrolls sideways.
 - **Save warning panel:** full-size dark Windows 11-style ContentDialog overlay (505×257 DIP,
   dimmed background, slightly rounded bordered panel, wrapped Portuguese prompt, `Guardar`
-  accent button, `Não guardar`, `Cancelar`; AA corners, mouse hover/click and Enter/Esc support).
+  accent button, `Não guardar`, `Cancelar`; AA corners, mouse hover/click, Tab/arrows focus,
+  Enter/Space activate and Esc cancel).
 - **Parity + icon:** embedded Notepad icon resource (window/taskbar/title strip), custom
   798x784 extended dark frame, rounded active tab, scroll arrows, add-tab, caption buttons
   with resizing/snap support (small rounded DWM corners + border), darker chrome

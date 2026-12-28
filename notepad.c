@@ -1078,6 +1078,7 @@ static int g_showStatus = 1;
 static int g_dlgActive = 0;
 static int g_dlgResult = 0;
 static int g_dlgHover = -1;
+static int g_dlgFocus = 0;
 static wchar_t g_dlgName[TITLE_CAP];
 static int g_findMode = 0; /* 0 none, 1 find, 2 replace */
 static int g_findFocus = 0; /* 0 find field, 1 replace field */
@@ -2862,7 +2863,8 @@ static void draw_dialog(void) {
     for (int i = 0; i < 3; i++) {
         u32 bg = (i == 0) ? PX(0x60, 0xCD, 0xFF) : PX(0x33, 0x33, 0x33);
         u32 fg = (i == 0) ? PX(0x00, 0x00, 0x00) : PX(0xFF, 0xFF, 0xFF);
-        if (i == g_dlgHover) {
+        int hot = (g_dlgHover >= 0) ? (i == g_dlgHover) : (i == g_dlgFocus);
+        if (hot) {
             bg = (i == 0) ? PX(0x7C, 0xD6, 0xFF) : PX(0x3D, 0x3D, 0x3D);
         }
         fill_round_rect(bx[i], by, bw[i], bh, S(4), bg);
@@ -3015,6 +3017,7 @@ static int ask_save_changes_panel(const wchar_t* tabTitle) {
     g_dlgActive = 1;
     g_dlgResult = 0;
     g_dlgHover = -1;
+    g_dlgFocus = 0;
     redraw();
     UpdateWindow(g_hwnd);
     MSG msg;
@@ -4172,10 +4175,29 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         case WM_RBUTTONDOWN:
         case WM_MOUSEWHEEL:
             return 0;
-        case WM_KEYDOWN:
-            if (wp == VK_RETURN) { g_dlgResult = IDYES; PostMessageW(hwnd, WM_NULL, 0, 0); }
-            else if (wp == VK_ESCAPE) { g_dlgResult = IDCANCEL; PostMessageW(hwnd, WM_NULL, 0, 0); }
+        case WM_KEYDOWN: {
+            int shift = (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
+            if (wp == VK_TAB) {
+                g_dlgFocus = (g_dlgFocus + (shift ? 2 : 1)) % 3;
+                g_dlgHover = -1;
+                redraw();
+            } else if (wp == VK_RIGHT || wp == VK_DOWN) {
+                g_dlgFocus = (g_dlgFocus + 1) % 3;
+                g_dlgHover = -1;
+                redraw();
+            } else if (wp == VK_LEFT || wp == VK_UP) {
+                g_dlgFocus = (g_dlgFocus + 2) % 3;
+                g_dlgHover = -1;
+                redraw();
+            } else if (wp == VK_RETURN || wp == VK_SPACE) {
+                g_dlgResult = (g_dlgFocus == 0) ? IDYES : (g_dlgFocus == 1 ? IDNO : IDCANCEL);
+                PostMessageW(hwnd, WM_NULL, 0, 0);
+            } else if (wp == VK_ESCAPE) {
+                g_dlgResult = IDCANCEL;
+                PostMessageW(hwnd, WM_NULL, 0, 0);
+            }
             return 0;
+        }
         case WM_CHAR:
             return 0;
         case WM_CLOSE:
