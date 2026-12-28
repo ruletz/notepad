@@ -4531,6 +4531,11 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_LBUTTONDBLCLK: {
         int mx = (short)(lp & 0xFFFF);
         int my = (short)((lp >> 16) & 0xFFFF);
+        if (my >= 0 && my <= g_titleH && !g_dlgActive) {
+            int close = 0;
+            if (hit_tab(mx, my, &close) < 0 && my >= S10(96) && my <= S10(392)) new_tab();
+            return 0;
+        }
         if (my >= g_editorTop && my < g_editorBottom) {
             ensure_active_loaded();
             select_word_at_mouse(mx, my);
@@ -4620,6 +4625,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             case VK_TAB:
                 if (g_tabCount > 1) select_tab((g_active + (shift ? g_tabCount - 1 : 1)) % g_tabCount);
                 return 0;
+            case VK_INSERT: copy_selection(t, 0); return 0;
             case 'A':
                 t->anchor = 0; t->caret = t->pt.total; ensure_caret_visible_and_redraw(); return 0;
             case 'C': copy_selection(t, 0); return 0;
@@ -4627,7 +4633,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             case 'V': paste_clipboard(t); return 0;
             case 'F': g_skipFindCtrlChar = 1; open_find(1); return 0;
             case 'H': g_skipFindCtrlChar = 1; open_find(2); return 0;
-            case 'Z': tab_undo(t); ensure_caret_visible_and_redraw(); return 0;
+            case 'Z': if (shift) tab_redo(t); else tab_undo(t); ensure_caret_visible_and_redraw(); return 0;
             case 'Y': tab_redo(t); ensure_caret_visible_and_redraw(); return 0;
             case VK_HOME: set_caret(t, 0, shift); return 0;
             case VK_END: set_caret(t, t->pt.total, shift); return 0;
@@ -4654,7 +4660,8 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             u32 le = pt_line_end(&t->pt, pt_line_start(&t->pt, t->caret), 0);
             set_caret(t, le, shift); return 0;
         }
-        case VK_DELETE: delete_forward(t); return 0;
+        case VK_DELETE: if (shift) copy_selection(t, 1); else delete_forward(t); return 0;
+        case VK_INSERT: if (shift) paste_clipboard(t); return 0;
         case VK_PRIOR: move_page(t, -1, shift); return 0;
         case VK_NEXT: move_page(t, 1, shift); return 0;
         }
