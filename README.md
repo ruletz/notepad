@@ -19,7 +19,7 @@ Smallest/fastest standalone Win32 Notepad replacement.
   Shift+arrows, Ctrl+Shift+word), clipboard copy/cut/paste, right-click context menu,
   Ctrl+Left/Right word navigation, Ctrl+Backspace/Ctrl+Delete word deletion, blinking caret,
   bold/italic wrapping, H1/list prefixes, arrows/home/end/PageUp/PageDown keys, mouse wheel,
-  Ctrl+wheel/Ctrl+± zoom, status bar (Ln/Col/chars/encoding/EOL/zoom),
+  Shift+wheel horizontal scroll, Ctrl+wheel/Ctrl+± zoom, status bar (Ln/Col/chars/encoding/EOL/zoom),
   dirty title, Find/Replace bar (`Ctrl+F` prefilled from selection, `Ctrl+H`, `F3`, `Shift+F3`,
   match-case toggle, Portuguese labels/placeholders), drag-and-drop files onto the window,
   and a minimal lazy session file that also restores word wrap, zoom and per-tab formatting state.
@@ -30,7 +30,9 @@ Smallest/fastest standalone Win32 Notepad replacement.
   visual-row wheel/PageUp/PageDown scrolling inside long wrapped lines, and 16 KB per-line
   render buffers so long single-line files display without truncating at 2 KB.
 - **Scrollbar:** custom AA rounded vertical scrollbar for overflowing documents (raw or wrapped rows),
-  proportional draggable thumb, click-track paging, hover/drag highlight, synced with wheel/keys.
+  horizontal scrollbar for non-wrapped long lines, proportional draggable thumbs, click-track paging,
+  hover/drag highlight, synced with wheel/keys; caret auto-scrolls horizontally, Shift+wheel scrolls
+  sideways.
 - **Save warning panel:** full-size dark Windows 11-style ContentDialog overlay (505×257 DIP,
   dimmed background, slightly rounded bordered panel, wrapped Portuguese prompt, `Guardar`
   accent button, `Não guardar`, `Cancelar`; AA corners, mouse hover/click and Enter/Esc support).
