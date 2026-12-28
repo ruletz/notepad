@@ -686,6 +686,7 @@ static int g_closing = 0;
 static int g_needSessionSave = 0;
 static int g_haveSavedRect = 0;
 static int g_savedX = -1, g_savedY = -1, g_savedW = 0, g_savedH = 0;
+static int g_startMaximized = 0;
 #define MAX_CLI_FILES 64
 static wchar_t g_cliFiles[MAX_CLI_FILES][PATH_CAP];
 static int g_cliCount = 0;
@@ -1888,8 +1889,9 @@ static void load_session(void) {
     }
     if (pos + 8 <= got) {
         g_wordWrap = rd_u32(data + pos) != 0; pos += 4;
-        u32 zm = rd_u32(data + pos);
+        u32 zm = rd_u32(data + pos); pos += 4;
         if (zm >= 50 && zm <= 300) g_zoom = (int)zm;
+        if (pos + 4 <= got) g_startMaximized = rd_u32(data + pos) != 0;
     }
     xfree(data);
     if (g_tabCount == 0) { tab_init_blank(&g_tabs[0]); g_tabCount = 1; }
@@ -1913,7 +1915,7 @@ static void save_session(void) {
         if (storeText && t->loaded) textBytes = t->pt.total;
         total += 24 + pathBytes + 4 + textBytes;
     }
-    u8* data = (u8*)xalloc(total + 8);
+    u8* data = (u8*)xalloc(total + 12);
     u32 pos = 0;
     memcpy(data + pos, "NPS1", 4); pos += 4;
     wr_u32(data + pos, (u32)g_tabCount); pos += 4;
@@ -1950,6 +1952,7 @@ static void save_session(void) {
     }
     wr_u32(data + pos, (u32)g_wordWrap); pos += 4;
     wr_u32(data + pos, (u32)g_zoom); pos += 4;
+    wr_u32(data + pos, IsZoomed(g_hwnd) ? 1u : 0u); pos += 4;
     HANDLE h = CreateFileW(spath, GENERIC_WRITE, 0, 0, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, 0);
     if (h != INVALID_HANDLE_VALUE) {
         DWORD w = 0;
@@ -4811,7 +4814,7 @@ static int app_run(void) {
     if (!g_hwnd) return 1;
     g_needSessionSave = 1;
     update_window_title();
-    ShowWindow(g_hwnd, SW_SHOW);
+    ShowWindow(g_hwnd, g_startMaximized ? SW_SHOWMAXIMIZED : SW_SHOW);
     UpdateWindow(g_hwnd);
     SetFocus(g_hwnd);
     MSG msg;
