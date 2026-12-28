@@ -3894,6 +3894,8 @@ static void close_find(void) {
     g_findMode = 0;
     g_findFocus = 0;
     g_findHover = -1;
+    g_fldUndoCount[0] = g_fldRedoCount[0] = 0;
+    g_fldUndoCount[1] = g_fldRedoCount[1] = 0;
     compute_layout();
     redraw();
 }
@@ -5179,6 +5181,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             if (wp == 'F') mid = M_FILE;
             else if (wp == 'E') mid = M_EDIT;
             else if (wp == 'V') mid = M_VIEW;
+            else if (wp == VK_F10 && !(GetAsyncKeyState(VK_SHIFT) & 0x8000)) mid = M_FILE;
             if (mid) {
                 g_menuOpen = (g_menuOpen == mid) ? 0 : mid;
                 g_menuHover = -1;

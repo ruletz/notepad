@@ -43,7 +43,7 @@ Smallest/fastest standalone Win32 Notepad replacement.
   atomic temp write, normal window rect + maximized state) that also restores word wrap, zoom,
   active tab, last folder, caret/scroll position and per-tab formatting state.
 - **Menus:** clickable dark dropdown menus for Ficheiro, Editar, Ver, H1/Títulos, Listas and More,
-  with standard Windows shortcuts, Alt+F/E/V menu openers, Up/Down/Left/Right/Enter keyboard
+  with standard Windows shortcuts, Alt+F/E/V or F10 menu openers, Up/Down/Left/Right/Enter keyboard
   navigation, hover highlight and Escape/outside-click dismissal; Ver includes checked toggles for
   `Quebra de linha` and `Barra de estado` (persisted in session).
 - **Word wrap:** Ver → `Quebra de linha` toggle with checked menu item, word-boundary wrapping,
