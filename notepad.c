@@ -1097,6 +1097,8 @@ static int g_menuOpen = 0;
 static int g_menuHover = -1;
 static int g_dragging = 0;
 static int g_dragX = 0, g_dragY = 0;
+static DWORD g_lastDblTime = 0;
+static int g_lastDblX = 0, g_lastDblY = 0;
 static int g_wordWrap = 0;
 static int g_showStatus = 1;
 static int g_dlgActive = 0;
@@ -4811,6 +4813,29 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     return 0;
                 }
             }
+            if (g_lastDblTime) {
+                DWORD now = GetTickCount();
+                int dx = mx - g_lastDblX; if (dx < 0) dx = -dx;
+                int dy = my - g_lastDblY; if (dy < 0) dy = -dy;
+                if (now - g_lastDblTime <= (DWORD)GetDoubleClickTime() && dx <= 4 && dy <= 4) {
+                    Tab* t = &g_tabs[g_active];
+                    if (t->loaded) {
+                        u32 pos = editor_pos_from_mouse(mx, my);
+                        u32 ls = pt_line_start(&t->pt, pos);
+                        u32 le = pt_line_end(&t->pt, ls, 0);
+                        t->anchor = ls; t->caret = le;
+                        g_lastDblTime = 0;
+                        scroll_to_caret(t);
+                        redraw();
+                        g_dragX = mx; g_dragY = my;
+                        g_dragging = 1;
+                        SetCapture(hwnd);
+                        SetTimer(hwnd, 4, 50, 0);
+                        return 0;
+                    }
+                }
+                g_lastDblTime = 0;
+            }
             click_editor(mx, my, (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0);
             if (g_findMode) { g_findFocus = -1; g_findAnchor = g_findCursor; g_replaceAnchor = g_replaceCursor; }
             g_dragX = mx; g_dragY = my;
@@ -4996,6 +5021,8 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         if (my >= g_editorTop && my < g_editorBottom) {
             ensure_active_loaded();
             select_word_at_mouse(mx, my);
+            g_lastDblTime = GetTickCount();
+            g_lastDblX = mx; g_lastDblY = my;
         }
         return 0;
     }
