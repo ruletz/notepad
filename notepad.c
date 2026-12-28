@@ -1970,7 +1970,16 @@ static void load_session(void) {
         if (zm >= 50 && zm <= 300) g_zoom = (int)zm;
         if (pos + 4 <= got) {
             g_startMaximized = rd_u32(data + pos) != 0; pos += 4;
-            if (pos + 4 <= got) g_showStatus = rd_u32(data + pos) != 0;
+            if (pos + 4 <= got) {
+                g_showStatus = rd_u32(data + pos) != 0; pos += 4;
+                if (pos + 4 <= got) {
+                    u32 db = rd_u32(data + pos); pos += 4;
+                    if (db > 0 && pos + db <= got) {
+                        int wc = MultiByteToWideChar(CP_UTF8, 0, (const char*)(data + pos), (int)db, g_lastDir, PATH_CAP - 1);
+                        if (wc > 0) g_lastDir[wc] = 0; else g_lastDir[0] = 0;
+                    }
+                }
+            }
         }
     }
     xfree(data);
@@ -1995,7 +2004,13 @@ static void save_session(void) {
         if (storeText && t->loaded) textBytes = t->pt.total;
         total += 24 + pathBytes + 4 + textBytes;
     }
-    u8* data = (u8*)xalloc(total + 16);
+    u32 dirBytes = 0;
+    u32 dirChars = wlen(g_lastDir);
+    if (dirChars) {
+        int db = WideCharToMultiByte(CP_UTF8, 0, g_lastDir, (int)dirChars, 0, 0, 0, 0);
+        if (db > 0) dirBytes = (u32)db;
+    }
+    u8* data = (u8*)xalloc(total + 20 + dirBytes);
     u32 pos = 0;
     memcpy(data + pos, "NPS1", 4); pos += 4;
     wr_u32(data + pos, (u32)g_tabCount); pos += 4;
@@ -2034,6 +2049,11 @@ static void save_session(void) {
     wr_u32(data + pos, (u32)g_zoom); pos += 4;
     wr_u32(data + pos, IsZoomed(g_hwnd) ? 1u : 0u); pos += 4;
     wr_u32(data + pos, g_showStatus ? 1u : 0u); pos += 4;
+    wr_u32(data + pos, dirBytes); pos += 4;
+    if (dirBytes) {
+        WideCharToMultiByte(CP_UTF8, 0, g_lastDir, (int)dirChars, (char*)(data + pos), (int)dirBytes, 0, 0);
+        pos += dirBytes;
+    }
     wchar_t tpath[MAX_PATH + 80];
     wcopy(tpath, spath, MAX_PATH + 80);
     u32 tl = wlen(tpath);
