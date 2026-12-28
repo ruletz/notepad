@@ -5005,6 +5005,20 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             set_zoom(g_zoom + (delta > 0 ? 10 : -10));
             return 0;
         }
+        if (g_tabCount > 0 && tab_overflow()) {
+            POINT pt;
+            pt.x = (short)(lp & 0xFFFF);
+            pt.y = (short)((lp >> 16) & 0xFFFF);
+            ScreenToClient(g_hwnd, &pt);
+            if (pt.y >= 0 && pt.y <= g_titleH) {
+                g_tabOffPx += (delta > 0 ? -3 : 3) * g_tabW;
+                int max = tab_max_off();
+                if (g_tabOffPx < 0) g_tabOffPx = 0;
+                if (g_tabOffPx > max) g_tabOffPx = max;
+                redraw();
+                return 0;
+            }
+        }
         if ((GetAsyncKeyState(VK_SHIFT) & 0x8000) && g_tabCount > 0 && !g_wordWrap) {
             Tab* t = &g_tabs[g_active];
             if (t->loaded) {
