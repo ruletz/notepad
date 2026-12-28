@@ -32,7 +32,8 @@ Smallest/fastest standalone Win32 Notepad replacement.
   and a minimal lazy session file (debounced auto-save after edits/tab changes, normal window rect +
   maximized state) that also restores word wrap, zoom, active tab, caret and per-tab formatting state.
 - **Menus:** clickable dark dropdown menus for Ficheiro, Editar, Ver, H1/Títulos, Listas and More,
-  with standard Windows shortcuts, hover highlight and Escape/outside-click dismissal.
+  with standard Windows shortcuts, hover highlight and Escape/outside-click dismissal;
+  Ver includes checked toggles for `Quebra de linha` and `Barra de estado` (persisted in session).
 - **Word wrap:** Ver → `Quebra de linha` toggle with checked menu item, word-boundary wrapping,
   caret/selection/click/Home/End/Up/Down mapping across wrapped visual rows with column preservation,
   visual-row wheel/PageUp/PageDown scrolling inside long wrapped lines, and 16 KB per-line

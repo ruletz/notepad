@@ -1069,6 +1069,7 @@ static int g_menuOpen = 0;
 static int g_menuHover = -1;
 static int g_dragging = 0;
 static int g_wordWrap = 0;
+static int g_showStatus = 1;
 static int g_dlgActive = 0;
 static int g_dlgResult = 0;
 static int g_dlgHover = -1;
@@ -1891,7 +1892,10 @@ static void load_session(void) {
         g_wordWrap = rd_u32(data + pos) != 0; pos += 4;
         u32 zm = rd_u32(data + pos); pos += 4;
         if (zm >= 50 && zm <= 300) g_zoom = (int)zm;
-        if (pos + 4 <= got) g_startMaximized = rd_u32(data + pos) != 0;
+        if (pos + 4 <= got) {
+            g_startMaximized = rd_u32(data + pos) != 0; pos += 4;
+            if (pos + 4 <= got) g_showStatus = rd_u32(data + pos) != 0;
+        }
     }
     xfree(data);
     if (g_tabCount == 0) { tab_init_blank(&g_tabs[0]); g_tabCount = 1; }
@@ -1915,7 +1919,7 @@ static void save_session(void) {
         if (storeText && t->loaded) textBytes = t->pt.total;
         total += 24 + pathBytes + 4 + textBytes;
     }
-    u8* data = (u8*)xalloc(total + 12);
+    u8* data = (u8*)xalloc(total + 16);
     u32 pos = 0;
     memcpy(data + pos, "NPS1", 4); pos += 4;
     wr_u32(data + pos, (u32)g_tabCount); pos += 4;
@@ -1953,6 +1957,7 @@ static void save_session(void) {
     wr_u32(data + pos, (u32)g_wordWrap); pos += 4;
     wr_u32(data + pos, (u32)g_zoom); pos += 4;
     wr_u32(data + pos, IsZoomed(g_hwnd) ? 1u : 0u); pos += 4;
+    wr_u32(data + pos, g_showStatus ? 1u : 0u); pos += 4;
     HANDLE h = CreateFileW(spath, GENERIC_WRITE, 0, 0, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, 0);
     if (h != INVALID_HANDLE_VALUE) {
         DWORD w = 0;
@@ -1972,7 +1977,7 @@ enum {
     A_NONE = 0, A_NEW, A_OPEN, A_SAVE, A_SAVEAS, A_PRINT, A_CLOSE, A_EXIT,
     A_UNDO, A_REDO, A_CUT, A_COPY, A_PASTE, A_SELALL,
     A_FIND, A_REPLACE, A_TIME,
-    A_WORDWRAP,
+    A_WORDWRAP, A_STATUSBAR,
     A_ZOOM_IN, A_ZOOM_OUT, A_ZOOM_RESET,
     A_H1, A_H2, A_H3, A_H0, A_BULLET, A_NUM
 };
@@ -2004,6 +2009,7 @@ static const MenuItemDef menuEditItems[] = {
 };
 static const MenuItemDef menuViewItems[] = {
     { L"Quebra de linha", 0, A_WORDWRAP },
+    { L"Barra de estado", 0, A_STATUSBAR },
     { L"Aumentar zoom", L"Ctrl++", A_ZOOM_IN },
     { L"Reduzir zoom", L"Ctrl+-", A_ZOOM_OUT },
     { L"Restaurar zoom", L"Ctrl+0", A_ZOOM_RESET },
@@ -2103,7 +2109,7 @@ static void compute_layout(void) {
     g_menuH = S(32);
     g_findH = g_findMode ? S(40) : 0;
     g_editorTop = g_menuY + g_menuH + g_findH;
-    g_statusH = S(32);
+    g_statusH = g_showStatus ? S(32) : 0;
     g_editorBottom = g_contentH - g_statusH;
     if (g_editorBottom < g_editorTop) g_editorBottom = g_editorTop;
     g_statusTop = g_editorBottom;
@@ -2644,8 +2650,9 @@ static void draw_menu_popup(void) {
         int ry = y + pad + i * rowH;
         if (i == g_menuHover) fill_rect(x + S(4), ry, w - S(8), rowH, PX(0x3D, 0x3D, 0x3D));
         int lx = tx;
-        if (items[i].act == A_WORDWRAP) {
-            if (g_wordWrap) gdi_text(gfx.ui12, tx, ry + S(7), L"✓", PX(0x60, 0xCD, 0xFF), x, ry, x + w, ry + rowH);
+        if (items[i].act == A_WORDWRAP || items[i].act == A_STATUSBAR) {
+            int checked = (items[i].act == A_WORDWRAP) ? g_wordWrap : g_showStatus;
+            if (checked) gdi_text(gfx.ui12, tx, ry + S(7), L"✓", PX(0x60, 0xCD, 0xFF), x, ry, x + w, ry + rowH);
             lx = tx + S(18);
         }
         gdi_text(gfx.ui14, lx, ry + S(5), items[i].label, PX(0xE1, 0xE1, 0xE1), x, ry, x + w, ry + rowH);
@@ -3250,6 +3257,7 @@ static void render_frame(void) {
     /* status bar */
     int stTop = g_statusTop;
     int stTextY = g_statusTop + S10(88) - 1;
+    if (g_showStatus) {
     fill_rect(ox + S10(960), stTop + S10(80), 1, S10(160), cSep);
     fill_rect(ox + S10(2088), stTop + S10(80), 1, S10(160), cSep);
     fill_rect(ox + S10(3232), stTop + S10(80), 1, S10(160), cSep);
@@ -3274,6 +3282,7 @@ static void render_frame(void) {
         else if (t->newline == 3) nls = L"Unix (LF)";
         gdi_text(gfx.ui12, ox + S10(4024) + 1, stTextY, nls, cStatus, ox, stTop, ox + g_contentW, g_editorBottom + g_statusH + 4);
         gdi_text(gfx.ui12, ox + S10(5160) + 1, stTextY, enc_label(t->enc), cStatus, ox, stTop, ox + g_contentW, g_editorBottom + g_statusH + 4);
+    }
     }
     draw_findbar();
     draw_menu_popup();
@@ -4007,6 +4016,7 @@ static void menu_execute(int act) {
     case A_REPLACE: open_find(2); break;
     case A_TIME: insert_datetime(t); break;
     case A_WORDWRAP: g_wordWrap = !g_wordWrap; t->topWrapRow = 0; t->hOffsetCol = 0; scroll_to_caret(t); schedule_session_save(); redraw(); break;
+    case A_STATUSBAR: g_showStatus = !g_showStatus; compute_layout(); scroll_to_caret(t); schedule_session_save(); redraw(); break;
     case A_ZOOM_IN: set_zoom(g_zoom + 10); break;
     case A_ZOOM_OUT: set_zoom(g_zoom - 10); break;
     case A_ZOOM_RESET: set_zoom(100); break;
