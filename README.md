@@ -6,7 +6,8 @@ Smallest/fastest standalone Win32 Notepad replacement.
   `user32.lib`, `gdi32.lib`; `comdlg32.dll` and `shell32.dll` loaded lazily for
   Open/Save As/Print and drag-and-drop).
 - **Renderer:** CPU ASCII glyph atlas + `CreateDIBSection` 32-bit backbuffer, single `BitBlt`
-  per paint; `ExtTextOutW` fallback for non-ASCII UTF-8.
+  per paint; `ExtTextOutW` fallback for non-ASCII UTF-8; handles `WM_DPICHANGED` by rebuilding
+  fonts/atlas at the new DPI and scaling reference-coordinate chrome proportionally.
 - **Text buffer:** B-tree piece tree with SIMD (`SSE2`) lazy newline counting/finding and typing
   coalescing in the append buffer.
 - **Files:** `ReadFile` under 2 MB, `MapViewOfFile` for large files; newline detection is a

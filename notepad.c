@@ -1173,6 +1173,27 @@ static void gfx_init(void) {
     gfx.memDC = CreateCompatibleDC(0);
 }
 
+static void gfx_cleanup(void) {
+    if (gfx.bmp && gfx.memDC) SelectObject(gfx.memDC, gfx.oldBmp);
+    if (gfx.bmp) DeleteObject(gfx.bmp);
+    if (gfx.memDC) DeleteDC(gfx.memDC);
+    if (gfx.scratchDC) DeleteDC(gfx.scratchDC);
+    if (gfx.font) DeleteObject(gfx.font);
+    if (gfx.ui12) DeleteObject(gfx.ui12);
+    if (gfx.ui14) DeleteObject(gfx.ui14);
+    if (gfx.ui14semi) DeleteObject(gfx.ui14semi);
+    if (gfx.ui14italic) DeleteObject(gfx.ui14italic);
+    if (gfx.ui16semi) DeleteObject(gfx.ui16semi);
+    if (gfx.ui16) DeleteObject(gfx.ui16);
+    if (gfx.ui18semi) DeleteObject(gfx.ui18semi);
+    if (gfx.ui20semi) DeleteObject(gfx.ui20semi);
+    if (gfx.ui12bold) DeleteObject(gfx.ui12bold);
+    if (gfx.icon20) DestroyIcon(gfx.icon20);
+    if (gfx.alpha) xfree(gfx.alpha);
+    memset(&gfx, 0, sizeof(gfx));
+    g_editorFont = 0;
+}
+
 static void rebuild_editor_font(void) {
     int fh = -MulDiv(11 * g_zoom, g_dpi, 7200);
     if (fh > -4) fh = -4;
@@ -2059,6 +2080,7 @@ static void menu_popup_rect(int id, int* x, int* y, int* w, int* h) {
 /* ---------------- layout / painting ---------------- */
 static int S(int dip) { return MulDiv(dip, g_dpi, 96); }
 static int S10(int tenths) { return MulDiv(tenths, g_dpi, 960); }
+static int R(int px125) { return MulDiv(px125, g_dpi, 120); }
 
 static void compute_layout(void) {
     RECT rc; GetClientRect(g_hwnd, &rc);
@@ -3059,8 +3081,8 @@ static void render_frame(void) {
     }
     /* add tab plus */
     int plusCx = ox + S10(4304);
-    fill_rect(plusCx - 6, 33, 13, 2, cText);
-    fill_rect(plusCx - 1, 28, 2, 12, cText);
+    fill_rect(plusCx - R(6), R(33), R(13), R(2), cText);
+    fill_rect(plusCx - R(1), R(28), R(2), R(12), cText);
 
     /* title icon */
     if (gfx.icon20)
@@ -3069,14 +3091,15 @@ static void render_frame(void) {
     /* caption buttons */
     int activeWin = (GetForegroundWindow() == g_hwnd);
     u32 capCol = activeWin ? PX(0xE1, 0xE1, 0xE1) : PX(0x79, 0x79, 0x79);
-    fill_rect(ox + 629, 18, 12, 1, capCol);
-    fill_rect(ox + 687, 13, 12, 1, capCol);
-    fill_rect(ox + 687, 24, 12, 1, capCol);
-    fill_rect(ox + 687, 13, 1, 12, capCol);
-    fill_rect(ox + 698, 13, 1, 12, capCol);
-    for (int d = 0; d < 12; d++) {
-        fill_rect(ox + 746 + d, 13 + d, 1, 1, capCol);
-        fill_rect(ox + 757 - d, 13 + d, 1, 1, capCol);
+    int capY = R(18);
+    fill_rect(ox + R(629), capY, R(12), R(1), capCol);
+    fill_rect(ox + R(687), capY - R(5), R(12), R(1), capCol);
+    fill_rect(ox + R(687), capY + R(6), R(12), R(1), capCol);
+    fill_rect(ox + R(687), capY - R(5), R(1), R(12), capCol);
+    fill_rect(ox + R(698), capY - R(5), R(1), R(12), capCol);
+    for (int d = 0; d < R(12); d++) {
+        fill_rect(ox + R(746) + d, capY - R(5) + d, R(1), R(1), capCol);
+        fill_rect(ox + R(757) - d, capY - R(5) + d, R(1), R(1), capCol);
     }
 
     /* menu bar */
@@ -3085,22 +3108,23 @@ static void render_frame(void) {
     gdi_text(gfx.ui14, ox + S10(912), menuYText, L"Editar", cSoft, ox, g_menuY, ox + g_contentW, g_editorTop);
     gdi_text(gfx.ui14, ox + S10(1552), menuYText, L"Ver", cSoft, ox, g_menuY, ox + g_contentW, g_editorTop);
     gdi_text(gfx.ui14semi, ox + S10(2288) - 1, menuYText - S(3) + 1, L"H1", cSoft, ox, g_menuY, ox + g_contentW, g_editorTop);
-    draw_chevron_down(ox + 317, 68, 11, 5, cSoft);
+    int tby = R(68);
+    draw_chevron_down(ox + R(317), tby, R(11), R(5), cSoft);
     /* list icon (antialiased) */
     for (int r = 0; r < 3; r++) {
-        int yy = 65 + (r == 0 ? 0 : (r == 1 ? 5 : 9));
-        aa_circle(ox + 359, yy + 1, 1, cSoft);
-        fill_rect(ox + 363, yy, 13, 2, cSoft);
+        int yy = R(65) + (r == 0 ? 0 : (r == 1 ? R(5) : R(9)));
+        aa_circle(ox + R(359), yy + 1, R(1), cSoft);
+        fill_rect(ox + R(363), yy, R(13), R(2), cSoft);
     }
-    draw_chevron_down(ox + 388, 68, 11, 5, cSoft);
-    gdi_text(gfx.ui18semi, ox + 427, menuYText - 6, L"B", PX(0x99, 0xEB, 0xFF), ox, g_menuY, ox + g_contentW, g_editorTop);
+    draw_chevron_down(ox + R(388), tby, R(11), R(5), cSoft);
+    gdi_text(gfx.ui18semi, ox + R(427), menuYText - 6, L"B", PX(0x99, 0xEB, 0xFF), ox, g_menuY, ox + g_contentW, g_editorTop);
     /* italic I with top/bottom bars + AA slanted stem */
-    fill_rect(ox + 472, 64, 10, 2, cSoft);
-    fill_rect(ox + 468, 78, 10, 2, cSoft);
-    aa_line(ox + 477, 66, ox + 473, 78, 2, cSoft);
-    aa_circle(ox + 509, 72, 1, cSoft);
-    aa_circle(ox + 515, 72, 1, cSoft);
-    aa_circle(ox + 521, 72, 1, cSoft);
+    fill_rect(ox + R(472), R(64), R(10), R(2), cSoft);
+    fill_rect(ox + R(468), R(78), R(10), R(2), cSoft);
+    aa_line(ox + R(477), R(66), ox + R(473), R(78), R(2), cSoft);
+    aa_circle(ox + R(509), R(72), R(1), cSoft);
+    aa_circle(ox + R(515), R(72), R(1), cSoft);
+    aa_circle(ox + R(521), R(72), R(1), cSoft);
 
     /* editor */
     int padL = ox + S10(168);
@@ -4048,6 +4072,23 @@ static void load_active_after_show(void) {
     SetTimer(g_hwnd, 1, 120, 0);
 }
 
+static void apply_dpi_change(HWND hwnd, int nd, const RECT* pr) {
+    if (nd < 48 || nd > 960) nd = GetDpiForWindow(hwnd);
+    g_dpi = nd;
+    gfx_cleanup();
+    gfx_init();
+    if (g_zoom != 100) rebuild_editor_font();
+    if (pr) {
+        SetWindowPos(hwnd, 0, pr->left, pr->top, pr->right - pr->left, pr->bottom - pr->top,
+                     SWP_NOZORDER | SWP_NOACTIVATE);
+    }
+    compute_layout();
+    gfx_resize(g_width, g_height);
+    ensure_tab_visible();
+    if (g_tabCount > 0 && g_tabs[g_active].loaded) scroll_to_caret(&g_tabs[g_active]);
+    redraw();
+}
+
 static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     if (g_dlgActive && msg != WM_PAINT) {
         switch (msg) {
@@ -4163,6 +4204,10 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_APP + 1:
         load_active_after_show();
         return 0;
+    case WM_DPICHANGED: {
+        apply_dpi_change(hwnd, (int)(wp >> 16), (const RECT*)lp);
+        return 0;
+    }
     case WM_TIMER:
         if (wp == 1) {
             KillTimer(hwnd, 1);
