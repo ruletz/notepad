@@ -4123,6 +4123,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 }
             }
             click_editor(mx, my, (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0);
+            if (g_findMode) g_findFocus = -1;
             g_dragging = 1;
             SetCapture(hwnd);
             return 0;
@@ -4148,6 +4149,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         int mx = (short)(lp & 0xFFFF), my = (short)((lp >> 16) & 0xFFFF);
         if (my < g_editorTop || my >= g_editorBottom) return 0;
         ensure_active_loaded();
+        if (g_findMode) g_findFocus = -1;
         Tab* t = &g_tabs[g_active];
         u32 pos = editor_pos_from_mouse(mx, my);
         u32 a = t->anchor < t->caret ? t->anchor : t->caret;
@@ -4298,7 +4300,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     }
     case WM_CHAR: {
-        if (g_findMode) {
+        if (g_findMode && g_findFocus >= 0) {
             wchar_t wc = (wchar_t)wp;
             if (g_skipFindCtrlChar) {
                 g_skipFindCtrlChar = 0;
@@ -4328,12 +4330,14 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         int shift = (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
         if (g_findMode) {
             if (wp == VK_ESCAPE) { close_find(); return 0; }
-            if (wp == VK_RETURN) { if (shift) find_step(-1); else find_enter_key(); return 0; }
             if (wp == VK_F3) { find_step(shift ? -1 : 1); return 0; }
-            if (wp == VK_TAB) { if (g_findMode == 2) { g_findFocus = 1 - g_findFocus; redraw(); } return 0; }
             if (ctrl && wp == 'F') { g_skipFindCtrlChar = 1; if (g_findMode != 1) open_find(1); else { g_findFocus = 0; redraw(); } return 0; }
             if (ctrl && wp == 'H') { g_skipFindCtrlChar = 1; if (g_findMode != 2) open_find(2); else { g_findFocus = 0; redraw(); } return 0; }
-            if (!ctrl) return 0;
+            if (g_findFocus >= 0) {
+                if (wp == VK_RETURN) { if (shift) find_step(-1); else find_enter_key(); return 0; }
+                if (wp == VK_TAB) { if (g_findMode == 2) { g_findFocus = 1 - g_findFocus; redraw(); } return 0; }
+                if (!ctrl) return 0;
+            }
         }
         if (g_tabCount <= 0) return 0;
         ensure_active_loaded();
