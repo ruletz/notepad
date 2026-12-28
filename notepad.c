@@ -2092,7 +2092,7 @@ static void schedule_session_save(void) {
 /* ---------------- menus ---------------- */
 enum { M_NONE = 0, M_FILE, M_EDIT, M_VIEW, M_H1, M_LIST, M_MORE, M_CTX, M_TABCTX };
 enum {
-    A_NONE = 0, A_NEW, A_OPEN, A_SAVE, A_SAVEAS, A_PRINT, A_CLOSE, A_CLOSE_OTHERS, A_CLOSE_ALL, A_EXIT,
+    A_NONE = 0, A_NEW, A_OPEN, A_RELOAD, A_SAVE, A_SAVEAS, A_PRINT, A_CLOSE, A_CLOSE_OTHERS, A_CLOSE_ALL, A_EXIT,
     A_UNDO, A_REDO, A_CUT, A_COPY, A_PASTE, A_SELALL,
     A_FIND, A_REPLACE, A_TIME,
     A_WORDWRAP, A_STATUSBAR,
@@ -2108,6 +2108,7 @@ typedef struct MenuItemDef {
 static const MenuItemDef menuFileItems[] = {
     { L"Novo separador", L"Ctrl+N", A_NEW },
     { L"Abrir...", L"Ctrl+O", A_OPEN },
+    { L"Recarregar", L"Ctrl+R", A_RELOAD },
     { L"Guardar", L"Ctrl+S", A_SAVE },
     { L"Guardar como...", L"Ctrl+Shift+S", A_SAVEAS },
     { L"Imprimir...", L"Ctrl+P", A_PRINT },
@@ -4369,12 +4370,38 @@ static void apply_line_prefix(Tab* t, const char* prefix, int normal) {
     ensure_caret_visible_and_redraw();
 }
 
+static void reload_tab(Tab* t) {
+    if (!t->path[0]) return;
+    if (t->dirty) {
+        int r = ask_save_changes_panel(t->title);
+        if (r == IDCANCEL) return;
+        if (r == IDYES && !tab_save(t, 0)) return;
+    }
+    wchar_t path[PATH_CAP];
+    wcopy(path, t->path, PATH_CAP);
+    u32 caret = t->caret, anchor = t->anchor;
+    tab_free(t);
+    wcopy(t->path, path, PATH_CAP);
+    set_title_basename(t);
+    t->enc = 5; t->newline = 1;
+    load_tab_file(t);
+    if (caret > t->pt.total) caret = t->pt.total;
+    if (anchor > t->pt.total) anchor = t->pt.total;
+    t->caret = caret; t->anchor = anchor;
+    t->topOffset = 0; t->topWrapRow = 0; t->hOffsetCol = 0;
+    scroll_to_caret(t);
+    update_window_title();
+    schedule_session_save();
+    redraw();
+}
+
 static void menu_execute(int act) {
     if (g_tabCount <= 0) return;
     Tab* t = &g_tabs[g_active];
     switch (act) {
     case A_NEW: new_tab(); break;
     case A_OPEN: open_file_dialog(); break;
+    case A_RELOAD: reload_tab(t); break;
     case A_SAVE: if (tab_save(t, 0)) { update_window_title(); redraw(); } break;
     case A_SAVEAS: if (tab_save(t, 1)) { update_window_title(); redraw(); } break;
     case A_PRINT: print_tab(t); break;
@@ -5316,6 +5343,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             case VK_OEM_MINUS: case VK_SUBTRACT: set_zoom(g_zoom - 10); return 0;
             case '0': case VK_NUMPAD0: set_zoom(100); return 0;
             case 'O': open_file_dialog(); return 0;
+            case 'R': reload_tab(t); return 0;
             case 'P': print_tab(t); return 0;
             case 'S': tab_save(t, shift); update_window_title(); redraw(); return 0;
             case 'W': close_tab(g_active); return 0;
