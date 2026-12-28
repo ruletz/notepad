@@ -703,6 +703,7 @@ static void close_find(void);
 static void find_step(int dir);
 static void find_enter_key(void);
 static void move_line(Tab* t, int dir, int extend);
+static void schedule_session_save(void);
 static void set_title_basename(Tab* t) {
     if (!t->path[0]) { wcopy(t->title, L"Sem título", TITLE_CAP); return; }
     const wchar_t* base = t->path;
@@ -975,6 +976,7 @@ static void tab_edit(Tab* t, u32 pos, u32 delLen, const u8* ins, u32 insLen, int
     t->anchor = t->caret;
     t->dirty = 1;
     t->charCacheValid = 0;
+    schedule_session_save();
     update_window_title();
 }
 
@@ -995,6 +997,7 @@ static void tab_undo(Tab* t) {
     t->anchor = t->caret;
     t->dirty = 1;
     t->charCacheValid = 0;
+    schedule_session_save();
     if (t->redoCount >= MAX_UNDO) { xfree(t->redo[0].del); xfree(t->redo[0].ins); for (int i = 1; i < MAX_UNDO; i++) t->redo[i - 1] = t->redo[i]; t->redoCount--; }
     t->redo[t->redoCount++] = op;
     update_window_title();
@@ -1007,6 +1010,7 @@ static void tab_redo(Tab* t) {
     t->anchor = t->caret;
     t->dirty = 1;
     t->charCacheValid = 0;
+    schedule_session_save();
     if (t->undoCount >= MAX_UNDO) { xfree(t->undo[0].del); xfree(t->undo[0].ins); for (int i = 1; i < MAX_UNDO; i++) t->undo[i - 1] = t->undo[i]; t->undoCount--; }
     t->undo[t->undoCount++] = op;
     update_window_title();
@@ -1233,6 +1237,7 @@ static void set_zoom(int z) {
     g_zoom = z;
     rebuild_editor_font();
     if (g_tabCount > 0) scroll_to_caret(&g_tabs[g_active]);
+    schedule_session_save();
     redraw();
 }
 
@@ -1482,6 +1487,7 @@ static int tab_save(Tab* t, int saveAs) {
     if (!write_file_all(t->path, t)) return 0;
     t->dirty = 0;
     t->missing = 0;
+    schedule_session_save();
     return 1;
 }
 
@@ -1519,6 +1525,7 @@ static void open_path_in_tab(const wchar_t* path) {
     g_active = idx;
     ensure_tab_visible();
     update_window_title();
+    schedule_session_save();
     redraw();
 }
 
@@ -1568,6 +1575,7 @@ static void new_tab(void) {
     g_active = idx;
     ensure_tab_visible();
     update_window_title();
+    schedule_session_save();
     redraw();
 }
 
@@ -1577,6 +1585,7 @@ static void select_tab(int idx) {
     ensure_active_loaded();
     ensure_tab_visible();
     update_window_title();
+    schedule_session_save();
     redraw();
 }
 
@@ -1594,6 +1603,7 @@ static void move_tab_index(int from, int to) {
     g_active = to;
     ensure_tab_visible();
     update_window_title();
+    schedule_session_save();
     redraw();
 }
 
@@ -1620,6 +1630,7 @@ static void close_tab(int idx) {
     ensure_active_loaded();
     ensure_tab_visible();
     update_window_title();
+    schedule_session_save();
     redraw();
 }
 
@@ -1759,7 +1770,12 @@ static void save_session(void) {
     memcpy(data + pos, "NPS1", 4); pos += 4;
     wr_u32(data + pos, (u32)g_tabCount); pos += 4;
     wr_u32(data + pos, (u32)g_active); pos += 4;
-    RECT rc; GetWindowRect(g_hwnd, &rc);
+    RECT rc;
+    WINDOWPLACEMENT wpl;
+    memset(&wpl, 0, sizeof(wpl));
+    wpl.length = sizeof(wpl);
+    if (!GetWindowPlacement(g_hwnd, &wpl) || !GetWindowRect(g_hwnd, &rc)) GetWindowRect(g_hwnd, &rc);
+    else rc = wpl.rcNormalPosition;
     wr_u32(data + pos, (u32)rc.left); pos += 4;
     wr_u32(data + pos, (u32)rc.top); pos += 4;
     wr_u32(data + pos, (u32)(rc.right - rc.left)); pos += 4;
@@ -1793,6 +1809,10 @@ static void save_session(void) {
         CloseHandle(h);
     }
     xfree(data);
+}
+
+static void schedule_session_save(void) {
+    if (g_hwnd && g_needSessionSave) SetTimer(g_hwnd, 3, 600, 0);
 }
 
 /* ---------------- menus ---------------- */
@@ -3829,7 +3849,7 @@ static void menu_execute(int act) {
     case A_FIND: open_find(1); break;
     case A_REPLACE: open_find(2); break;
     case A_TIME: insert_datetime(t); break;
-    case A_WORDWRAP: g_wordWrap = !g_wordWrap; t->topWrapRow = 0; t->hOffsetCol = 0; scroll_to_caret(t); redraw(); break;
+    case A_WORDWRAP: g_wordWrap = !g_wordWrap; t->topWrapRow = 0; t->hOffsetCol = 0; scroll_to_caret(t); schedule_session_save(); redraw(); break;
     case A_ZOOM_IN: set_zoom(g_zoom + 10); break;
     case A_ZOOM_OUT: set_zoom(g_zoom - 10); break;
     case A_ZOOM_RESET: set_zoom(100); break;
@@ -4020,6 +4040,9 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         } else if (wp == 2) {
             g_caretOn = !g_caretOn;
             if (gfx.bits && !g_dlgActive) InvalidateRect(hwnd, 0, FALSE);
+        } else if (wp == 3) {
+            KillTimer(hwnd, 3);
+            if (g_needSessionSave) save_session();
         }
         return 0;
     case WM_SIZE:
