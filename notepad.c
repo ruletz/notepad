@@ -4430,7 +4430,11 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         compute_layout();
         gfx_resize(g_width, g_height);
         ensure_tab_visible();
+        schedule_session_save();
         redraw();
+        return 0;
+    case WM_EXITSIZEMOVE:
+        schedule_session_save();
         return 0;
     case WM_ERASEBKGND:
         return 1;
