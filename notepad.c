@@ -5299,6 +5299,7 @@ static int app_run(void) {
     g_hwnd = CreateWindowExW(0, L"NativeNotepadWnd", L"Notepad", style, wx, wy, winW, winH, 0, 0, g_inst, 0);
     if (!g_hwnd) return 1;
     g_needSessionSave = 1;
+    schedule_session_save();
     update_window_title();
     ShowWindow(g_hwnd, g_startMaximized ? SW_SHOWMAXIMIZED : SW_SHOW);
     UpdateWindow(g_hwnd);
