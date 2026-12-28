@@ -967,6 +967,8 @@ static void push_undo(Tab* t, u32 pos, const u8* del, u32 delLen, const u8* ins,
             last->ins = (u8*)xrealloc(last->ins, last->insLen + insLen);
             memcpy(last->ins + last->insLen, ins, insLen);
             last->insLen += insLen;
+            for (int i = 0; i < t->redoCount; i++) { xfree(t->redo[i].del); xfree(t->redo[i].ins); }
+            t->redoCount = 0;
             return;
         }
     }
