@@ -4900,6 +4900,13 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         if (ti >= 0) close_tab(ti);
         return 0;
     }
+    case WM_CAPTURECHANGED:
+        if (g_dragging) { g_dragging = 0; KillTimer(hwnd, 4); }
+        g_fieldDragging = 0;
+        g_sbDragging = 0;
+        g_hsDragging = 0;
+        g_tabDragIdx = -1;
+        return 0;
     case WM_RBUTTONDOWN: {
         if (g_dlgActive || g_tabCount <= 0) return 0;
         int mx = (short)(lp & 0xFFFF), my = (short)((lp >> 16) & 0xFFFF);
