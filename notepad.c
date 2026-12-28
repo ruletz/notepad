@@ -3558,26 +3558,35 @@ static void move_page(Tab* t, int dir, int extend) {
 static void move_line(Tab* t, int dir, int extend) {
     if (g_wordWrap) { move_line_visual(t, dir, extend); return; }
     u32 lineStart = pt_line_start(&t->pt, t->caret);
-    u32 col = t->caret - lineStart;
+    static u8 curLine[LINE_BUF], tgtLine[LINE_BUF];
+    u32 outLen = 0, lb = 0, nx = t->pt.total;
+    pt_next_line(&t->pt, lineStart, curLine, LINE_BUF - 8, &outLen, &lb, &nx);
+    u32 curRaw = outLen;
+    if (curRaw > 0 && curLine[curRaw - 1] == '\r') curRaw--;
+    u32 ro = t->caret > lineStart ? t->caret - lineStart : 0;
+    if (ro > curRaw) ro = curRaw;
+    u32 vcol = raw_to_vis_col(curLine, curRaw, ro);
+    u32 targetStart;
     if (dir < 0) {
         u32 prev = pt_prev_line_start(&t->pt, lineStart);
         if (prev == 0xFFFFFFFFu) { set_caret(t, 0, extend); return; }
-        u32 lineEnd = pt_line_end(&t->pt, prev, 0);
-        u32 maxCol = lineEnd - prev;
-        u32 np = prev + (col < maxCol ? col : maxCol);
-        set_caret(t, np, extend);
+        targetStart = prev;
     } else {
-        u32 next = 0;
-        pt_line_end(&t->pt, lineStart, &next);
-        if (next >= t->pt.total) {
+        u32 nxt = 0;
+        pt_line_end(&t->pt, lineStart, &nxt);
+        if (nxt >= t->pt.total) {
             u32 end = pt_line_end(&t->pt, lineStart, 0);
             set_caret(t, end, extend); return;
         }
-        u32 lineEnd = pt_line_end(&t->pt, next, 0);
-        u32 maxCol = lineEnd - next;
-        u32 np = next + (col < maxCol ? col : maxCol);
-        set_caret(t, np, extend);
+        targetStart = nxt;
     }
+    u32 lo = 0, llb = 0, lnx = t->pt.total;
+    pt_next_line(&t->pt, targetStart, tgtLine, LINE_BUF - 8, &lo, &llb, &lnx);
+    u32 tRaw = lo;
+    if (tRaw > 0 && tgtLine[tRaw - 1] == '\r') tRaw--;
+    u32 tr = vis_col_to_raw(tgtLine, tRaw, vcol);
+    if (tr > tRaw) tr = tRaw;
+    set_caret(t, targetStart + tr, extend);
 }
 
 static void copy_selection(Tab* t, int cut) {
