@@ -3605,8 +3605,20 @@ static void paste_clipboard(Tab* t) {
             if (n > 0) {
                 u8* bytes = (u8*)xalloc(n);
                 WideCharToMultiByte(CP_UTF8, 0, ws, (int)wc, (char*)bytes, n, 0, 0);
+                u8* norm = (u8*)xalloc((size_t)n * 2 + 1);
+                u32 o = 0;
+                for (int i = 0; i < n; i++) {
+                    u8 c = bytes[i];
+                    if (c == '\r' || c == '\n') {
+                        if (c == '\r' && i + 1 < n && bytes[i + 1] == '\n') i++;
+                        if (t->newline == 2) norm[o++] = '\r';
+                        else if (t->newline == 3) norm[o++] = '\n';
+                        else { norm[o++] = '\r'; norm[o++] = '\n'; }
+                    } else norm[o++] = c;
+                }
                 if (t->anchor != t->caret) delete_selection(t);
-                tab_edit(t, clamp_pos(t, t->caret), 0, bytes, (u32)n, 0);
+                tab_edit(t, clamp_pos(t, t->caret), 0, norm, o, 0);
+                xfree(norm);
                 xfree(bytes);
                 ensure_caret_visible_and_redraw();
             }
