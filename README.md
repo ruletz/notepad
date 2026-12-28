@@ -20,7 +20,8 @@ Smallest/fastest standalone Win32 Notepad replacement.
   clipboard copy/cut/paste, right-click context menu, Ctrl+Left/Right word navigation,
   Ctrl+Backspace/Ctrl+Delete word deletion, blinking caret,
   bold/italic wrapping, H1/list prefixes, arrows/home/end/PageUp/PageDown keys, mouse wheel,
-  Shift+wheel horizontal scroll, Ctrl+wheel/Ctrl+± zoom, status bar (Ln/Col/chars/encoding/EOL/zoom),
+  Shift+wheel horizontal scroll, Ctrl+wheel/Ctrl+± zoom, status bar (Ln/Col/chars/encoding/EOL/zoom)
+  with UTF-8-aware character and column counts (cached char total),
   dirty title, Find/Replace bar (`Ctrl+F` prefilled from selection, `Ctrl+H`, `F3`, `Shift+F3`,
   `Shift+Enter` previous, match-case toggle, Portuguese labels/placeholders; clicking the editor
   switches typing focus back to the document, clicking a field refocuses it), drag-and-drop files

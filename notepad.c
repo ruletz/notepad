@@ -667,6 +667,8 @@ typedef struct Tab {
     UndoOp redo[MAX_UNDO];
     int undoCount;
     int redoCount;
+    u32 charCache;
+    int charCacheValid;
 } Tab;
 
 static Tab g_tabs[MAX_TABS];
@@ -972,6 +974,7 @@ static void tab_edit(Tab* t, u32 pos, u32 delLen, const u8* ins, u32 insLen, int
     t->caret = pos + insLen;
     t->anchor = t->caret;
     t->dirty = 1;
+    t->charCacheValid = 0;
     update_window_title();
 }
 
@@ -991,6 +994,7 @@ static void tab_undo(Tab* t) {
     t->caret = op.pos + op.delLen;
     t->anchor = t->caret;
     t->dirty = 1;
+    t->charCacheValid = 0;
     if (t->redoCount >= MAX_UNDO) { xfree(t->redo[0].del); xfree(t->redo[0].ins); for (int i = 1; i < MAX_UNDO; i++) t->redo[i - 1] = t->redo[i]; t->redoCount--; }
     t->redo[t->redoCount++] = op;
     update_window_title();
@@ -1002,6 +1006,7 @@ static void tab_redo(Tab* t) {
     t->caret = op.pos + op.insLen;
     t->anchor = t->caret;
     t->dirty = 1;
+    t->charCacheValid = 0;
     if (t->undoCount >= MAX_UNDO) { xfree(t->undo[0].del); xfree(t->undo[0].ins); for (int i = 1; i < MAX_UNDO; i++) t->undo[i - 1] = t->undo[i]; t->undoCount--; }
     t->undo[t->undoCount++] = op;
     update_window_title();
@@ -1969,14 +1974,34 @@ static void ensure_tab_visible(void) {
     if (g_tabOffPx > max) g_tabOffPx = max;
 }
 
+static u32 count_utf8_chars(Tab* t, u32 start, u32 len) {
+    static u8 buf[4096];
+    if (start > t->pt.total) start = t->pt.total;
+    if (len > t->pt.total - start) len = t->pt.total - start;
+    u32 count = 0, pos = start, end = start + len;
+    while (pos < end) {
+        u32 chunk = end - pos;
+        if (chunk > sizeof(buf)) chunk = sizeof(buf);
+        pt_copy(&t->pt, pos, chunk, buf);
+        for (u32 i = 0; i < chunk; i++) {
+            if ((buf[i] & 0xC0) != 0x80) count++;
+        }
+        pos += chunk;
+    }
+    return count;
+}
 static void status_strings(Tab* t, int* outLine, int* outCol, u32* outChars) {
     u32 caret = t->caret;
     if (caret > t->pt.total) caret = t->pt.total;
     int line = 1 + (int)pt_nl_prefix(&t->pt, caret);
     u32 nl = pt_rfind_nl(&t->pt, caret);
     u32 lineStart = (nl == 0xFFFFFFFFu) ? 0 : nl + 1;
-    int col = 1 + (int)(caret - lineStart);
-    *outLine = line; *outCol = col; *outChars = t->pt.total;
+    int col = 1 + (int)count_utf8_chars(t, lineStart, caret > lineStart ? caret - lineStart : 0);
+    if (!t->charCacheValid) {
+        t->charCache = count_utf8_chars(t, 0, t->pt.total);
+        t->charCacheValid = 1;
+    }
+    *outLine = line; *outCol = col; *outChars = t->charCache;
 }
 
 static int count_visible_lines(void) {
