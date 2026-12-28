@@ -683,6 +683,9 @@ static int g_closing = 0;
 static int g_needSessionSave = 0;
 static int g_haveSavedRect = 0;
 static int g_savedX = -1, g_savedY = -1, g_savedW = 0, g_savedH = 0;
+#define MAX_CLI_FILES 64
+static wchar_t g_cliFiles[MAX_CLI_FILES][PATH_CAP];
+static int g_cliCount = 0;
 
 static u32 pt_byte_at(Tab* t, u32 pos);
 static int wcs_eq_i(const wchar_t* a, const wchar_t* b);
@@ -4014,8 +4017,8 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 }
 
 /* ---------------- entry ---------------- */
-static void parse_command_line(wchar_t* firstFile, u32 cap) {
-    firstFile[0] = 0;
+static void parse_command_line(void) {
+    g_cliCount = 0;
     const wchar_t* cmd = GetCommandLineW();
     if (!cmd) return;
     const wchar_t* p = cmd;
@@ -4051,7 +4054,9 @@ static void parse_command_line(wchar_t* firstFile, u32 cap) {
                 argIndex++;
                 continue;
             }
-            if (!firstFile[0] && arg[0]) wcopy(firstFile, arg, cap);
+            if (arg[0] && g_cliCount < MAX_CLI_FILES) {
+                wcopy(g_cliFiles[g_cliCount++], arg, PATH_CAP);
+            }
         }
         argIndex++;
     }
@@ -4068,12 +4073,41 @@ static int wcs_eq_i(const wchar_t* a, const wchar_t* b) {
     return *a == 0 && *b == 0;
 }
 
+static void clamp_restored_rect(int* x, int* y, int* w, int* h) {
+    RECT rc;
+    rc.left = *x; rc.top = *y; rc.right = *x + *w; rc.bottom = *y + *h;
+    HMONITOR mon = MonitorFromRect(&rc, MONITOR_DEFAULTTONEAREST);
+    MONITORINFO mi;
+    memset(&mi, 0, sizeof(mi));
+    mi.cbSize = sizeof(mi);
+    if (!GetMonitorInfoW(mon, &mi)) return;
+    int waL = mi.rcWork.left, waT = mi.rcWork.top;
+    int waR = mi.rcWork.right, waB = mi.rcWork.bottom;
+    int waW = waR - waL, waH = waB - waT;
+    if (waW < 200 || waH < 200) return;
+    if (*w > waW) *w = waW;
+    if (*h > waH) *h = waH;
+    if (*w < 320) *w = 320;
+    if (*h < 240) *h = 240;
+    int l = *x, t = *y, r = l + *w, b = t + *h;
+    int visW = (r < waR ? r : waR) - (l > waL ? l : waL);
+    int visH = (b < waB ? b : waB) - (t > waT ? t : waT);
+    if (visW < 120 || visH < 80) {
+        *x = waL + (waW - *w) / 2;
+        *y = waT + (waH - *h) / 2;
+    } else {
+        if (*x < waL) *x = waL;
+        if (*y < waT) *y = waT;
+        if (*x + *w > waR) *x = waR - *w;
+        if (*y + *h > waB) *y = waB - *h;
+    }
+}
+
 static int app_run(void) {
     g_inst = GetModuleHandleW(0);
     load_session();
-    wchar_t cliFile[PATH_CAP];
-    parse_command_line(cliFile, PATH_CAP);
-    if (cliFile[0]) open_path_in_tab(cliFile);
+    parse_command_line();
+    for (int i = 0; i < g_cliCount; i++) open_path_in_tab(g_cliFiles[i]);
 
     WNDCLASSEXW wc;
     memset(&wc, 0, sizeof(wc));
@@ -4091,7 +4125,10 @@ static int app_run(void) {
     int winW = MulDiv(6384, dpi, 960);
     int winH = MulDiv(6272, dpi, 960);
     int wx = CW_USEDEFAULT, wy = CW_USEDEFAULT;
-    if (g_haveSavedRect) { wx = g_savedX; wy = g_savedY; winW = g_savedW; winH = g_savedH; }
+    if (g_haveSavedRect) {
+        wx = g_savedX; wy = g_savedY; winW = g_savedW; winH = g_savedH;
+        clamp_restored_rect(&wx, &wy, &winW, &winH);
+    }
     DWORD style = WS_POPUP | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_SYSMENU | WS_CLIPCHILDREN;
     g_hwnd = CreateWindowExW(0, L"NativeNotepadWnd", L"Notepad", style, wx, wy, winW, winH, 0, 0, g_inst, 0);
     if (!g_hwnd) return 1;
