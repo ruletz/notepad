@@ -5165,6 +5165,20 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         }
         return 0;
     }
+    case WM_SYSKEYDOWN:
+        if (!g_dlgActive) {
+            int mid = 0;
+            if (wp == 'F') mid = M_FILE;
+            else if (wp == 'E') mid = M_EDIT;
+            else if (wp == 'V') mid = M_VIEW;
+            if (mid) {
+                g_menuOpen = (g_menuOpen == mid) ? 0 : mid;
+                g_menuHover = -1;
+                redraw();
+                return 0;
+            }
+        }
+        break;
     case WM_KEYDOWN: {
         if (wp == VK_ESCAPE && g_menuOpen) { g_menuOpen = 0; g_menuHover = -1; redraw(); return 0; }
         int ctrl = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
