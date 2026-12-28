@@ -5180,7 +5180,38 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         }
         break;
     case WM_KEYDOWN: {
-        if (wp == VK_ESCAPE && g_menuOpen) { g_menuOpen = 0; g_menuHover = -1; redraw(); return 0; }
+        if (g_menuOpen) {
+            if (wp == VK_ESCAPE) { g_menuOpen = 0; g_menuHover = -1; redraw(); return 0; }
+            int count = 0;
+            const MenuItemDef* items = menu_items(g_menuOpen, &count);
+            if (count > 0 && (wp == VK_DOWN || wp == VK_UP)) {
+                if (g_menuHover < 0) g_menuHover = (wp == VK_DOWN) ? 0 : count - 1;
+                else g_menuHover = (g_menuHover + (wp == VK_DOWN ? 1 : count - 1)) % count;
+                redraw();
+                return 0;
+            }
+            if (count > 0 && wp == VK_RETURN) {
+                if (g_menuHover >= 0 && g_menuHover < count) {
+                    int act = items[g_menuHover].act;
+                    g_menuOpen = 0; g_menuHover = -1;
+                    if (act) menu_execute(act);
+                    redraw();
+                }
+                return 0;
+            }
+            if (wp == VK_LEFT || wp == VK_RIGHT) {
+                static const int barIds[6] = { M_FILE, M_EDIT, M_VIEW, M_H1, M_LIST, M_MORE };
+                int cur = -1;
+                for (int i = 0; i < 6; i++) if (barIds[i] == g_menuOpen) cur = i;
+                if (cur >= 0) {
+                    cur = (cur + (wp == VK_RIGHT ? 1 : 5)) % 6;
+                    g_menuOpen = barIds[cur];
+                    g_menuHover = -1;
+                    redraw();
+                }
+                return 0;
+            }
+        }
         int ctrl = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
         int shift = (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
         if (g_findMode) {
