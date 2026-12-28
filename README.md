@@ -16,7 +16,7 @@ Smallest/fastest standalone Win32 Notepad replacement.
   `notepad.exe` token, opens all file arguments as tabs), window shown before active-file I/O,
   DWM dark titlebar loaded lazily, restored window rect clamped to the monitor work area.
 - **Editing:** tabs (drag to reorder, middle-click to close), new/open/save/save as/close,
-  undo/redo, selection (drag, double-click word, Shift+arrows, Ctrl+Shift+word),
+  undo/redo, selection (drag with edge auto-scroll, double-click word, Shift+arrows, Ctrl+Shift+word),
   clipboard copy/cut/paste, right-click context menu, Ctrl+Left/Right word navigation,
   Ctrl+Backspace/Ctrl+Delete word deletion, blinking caret,
   bold/italic wrapping, H1/list prefixes, arrows/home/end/PageUp/PageDown keys, mouse wheel,

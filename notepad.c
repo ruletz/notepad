@@ -4229,6 +4229,26 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         if (g_dragging && (wp & MK_LBUTTON) && g_tabCount > 0) {
             Tab* t = &g_tabs[g_active];
             if (t->loaded) {
+                int padL = g_ox + S10(168);
+                int startY = g_editorTop + S(16) - 1;
+                int yLimit = startY + count_visible_lines() * g_lineH;
+                int rightClip = g_ox + g_contentW - S(14);
+                if (my < startY) {
+                    wheel_scroll(1);
+                    my = startY;
+                } else if (my >= yLimit) {
+                    wheel_scroll(-1);
+                    my = yLimit - 1;
+                }
+                if (!g_wordWrap) {
+                    if (mx < padL) {
+                        if (t->hOffsetCol > 0) t->hOffsetCol--;
+                        mx = padL;
+                    } else if (mx >= rightClip) {
+                        if (t->hOffsetCol < g_hsTotalCols) t->hOffsetCol++;
+                        mx = rightClip - 1;
+                    }
+                }
                 t->caret = editor_pos_from_mouse(mx, my);
                 scroll_to_caret(t);
                 redraw();
