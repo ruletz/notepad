@@ -1115,6 +1115,8 @@ static int g_findCursor = 0;
 static int g_replaceCursor = 0;
 static int g_findAnchor = 0;
 static int g_replaceAnchor = 0;
+static int g_fieldDragging = 0;
+static int g_fieldDragWhich = 0;
 static int g_skipFindCtrlChar = 0;
 typedef HANDLE HDROP;
 typedef UINT (WINAPI *PDragQueryFileW)(HDROP, UINT, LPWSTR, UINT);
@@ -4550,8 +4552,16 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             FindLayout fl; find_layout(&fl);
             if (my >= fl.barY && my < fl.barY + fl.barH) {
                 int hit = find_hit_control(mx, my);
-                if (hit == 100) { g_findFocus = 0; set_field_cursor_from_x(0, mx); redraw(); }
-                else if (hit == 101) { g_findFocus = 1; set_field_cursor_from_x(1, mx); redraw(); }
+                if (hit == 100) {
+                    g_findFocus = 0; set_field_cursor_from_x(0, mx);
+                    g_fieldDragging = 1; g_fieldDragWhich = 0; SetCapture(hwnd);
+                    redraw();
+                }
+                else if (hit == 101) {
+                    g_findFocus = 1; set_field_cursor_from_x(1, mx);
+                    g_fieldDragging = 1; g_fieldDragWhich = 1; SetCapture(hwnd);
+                    redraw();
+                }
                 else if (hit == 102) { g_findMatchCase = !g_findMatchCase; redraw(); }
                 else if (hit == 103) { close_find(); }
                 else if (hit >= 0 && hit < fl.btnCount) {
@@ -4668,6 +4678,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     }
     case WM_LBUTTONUP:
+        if (g_fieldDragging) { g_fieldDragging = 0; ReleaseCapture(); return 0; }
         if (g_tabDragIdx >= 0) { g_tabDragIdx = -1; ReleaseCapture(); return 0; }
         if (g_hsDragging) { g_hsDragging = 0; ReleaseCapture(); redraw(); return 0; }
         if (g_sbDragging) { g_sbDragging = 0; ReleaseCapture(); redraw(); return 0; }
@@ -4714,6 +4725,15 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             else if (hit == 102) hov = 102;
             else if (hit == 103) hov = 103;
             if (hov != g_findHover) { g_findHover = hov; redraw(); }
+        }
+        if (g_fieldDragging && (wp & MK_LBUTTON) && g_findMode) {
+            int w = g_fieldDragWhich;
+            int* anc = fld_anc(w);
+            int saved = *anc;
+            set_field_cursor_from_x(w, mx);
+            *anc = saved;
+            redraw();
+            return 0;
         }
         if (g_tabDragIdx >= 0 && (wp & MK_LBUTTON) && g_tabCount > 1) {
             int dx = mx - g_tabDragStartX;
