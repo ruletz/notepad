@@ -853,12 +853,21 @@ static int load_tab_file(Tab* t) {
                     detect_file_props(t);
                     return 1;
                 }
+                u32 off = 0;
+                if (size >= 3 && p[0] == 0xEF && p[1] == 0xBB && p[2] == 0xBF) off = 3;
+                else if (size && !utf8_valid(p, size)) {
+                    u32 ul = 0;
+                    u8* u8b = ansi_to_utf8_alloc(p, size, &ul);
+                    UnmapViewOfFile(p); CloseHandle(map); CloseHandle(h);
+                    t->origOwned = u8b; t->enc = 1;
+                    pt_init(&t->pt, u8b, ul);
+                    detect_file_props(t);
+                    return 1;
+                }
                 t->mapHandle = map;
                 t->mapBase = p;
                 t->fileHandle = h;
-                u32 off = 0;
-                if (size >= 3 && p[0] == 0xEF && p[1] == 0xBB && p[2] == 0xBF) { off = 3; t->enc = 4; }
-                else t->enc = 5;
+                t->enc = off ? 4 : 5;
                 pt_init(&t->pt, p + off, size - off);
                 detect_file_props(t);
                 return 1;
