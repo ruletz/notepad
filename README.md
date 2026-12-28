@@ -58,7 +58,7 @@ Smallest/fastest standalone Win32 Notepad replacement.
   (per-tab cached max line width), proportional
   draggable thumbs, click-track paging, hover/drag highlight, synced with wheel/keys; caret
   auto-scrolls horizontally, Shift+wheel scrolls sideways.
-- **Save warning panel:** full-size dark Windows 11-style ContentDialog overlay (505×257 DIP,
+- **Save warning panel:** full-size rectangular dark Windows 11-style ContentDialog overlay (505×200 DIP,
   dimmed background, slightly rounded bordered panel, wrapped Portuguese prompt, `Guardar`
   accent button, `Não guardar`, `Cancelar`; AA corners, mouse hover/click, Tab/arrows focus,
   Enter/Space activate and Esc cancel).

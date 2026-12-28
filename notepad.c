@@ -2911,7 +2911,7 @@ static const wchar_t* dlg_btn_labels[3] = { L"Guardar", L"Não guardar", L"Cance
 static void dialog_rects(int* ox, int* oy, int* ow, int* oh, int bx[3], int bw[3], int* by, int* bh) {
     int w = S10(5048);
     if (w > g_contentW - S(16)) w = g_contentW - S(16);
-    int h = S10(2570);
+    int h = S10(2000);
     if (h > g_contentH - S(16)) h = g_contentH - S(16);
     int x = g_ox + (g_contentW - w) / 2;
     int y = (g_contentH - h) / 2;
@@ -2923,7 +2923,7 @@ static void dialog_rects(int* ox, int* oy, int* ow, int* oh, int bx[3], int bw[3
         bw[i] = bwEach;
         bx[i] = x + padX + i * (bwEach + gap);
     }
-    *by = y + h - S(38) - btnH;
+    *by = y + h - S(30) - btnH;
     *bh = btnH;
 }
 
@@ -2994,15 +2994,15 @@ static void draw_dialog(void) {
     fill_round_rect(x - 1, y - 1, w + 2, h + 2, rad + 1, PX(0x3D, 0x3D, 0x3D));
     fill_round_rect(x, y, w, h, rad, PX(0x27, 0x27, 0x27));
     int padX = S(26);
-    gdi_text(gfx.ui20semi, x + padX, y + S(27), L"Bloco de notas", PX(0xFF, 0xFF, 0xFF), x, y, x + w, y + h);
+    gdi_text(gfx.ui20semi, x + padX, y + S(22), L"Bloco de notas", PX(0xFF, 0xFF, 0xFF), x, y, x + w, y + h);
     wchar_t msg[TITLE_CAP + 160]; int mn = 0;
     wappend(msg, &mn, L"Pretende guardar as alterações efetuadas em ");
     for (const wchar_t* q = g_dlgName; *q && mn < TITLE_CAP + 130; q++) msg[mn++] = *q;
     msg[mn++] = L'?'; msg[mn] = 0;
     wchar_t lines[4][TITLE_CAP + 80];
     int nl = dialog_wrap(gfx.ui14, msg, w - padX - S(20), lines, 4);
-    int lineH = S(22);
-    int my = y + S(79);
+    int lineH = S(21);
+    int my = y + S(68);
     for (int i = 0; i < nl; i++) {
         gdi_text(gfx.ui14, x + padX, my, lines[i], PX(0xF0, 0xF0, 0xF0), x, y, x + w, y + h);
         my += lineH;
