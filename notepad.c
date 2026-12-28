@@ -2019,9 +2019,9 @@ static void schedule_session_save(void) {
 }
 
 /* ---------------- menus ---------------- */
-enum { M_NONE = 0, M_FILE, M_EDIT, M_VIEW, M_H1, M_LIST, M_MORE, M_CTX };
+enum { M_NONE = 0, M_FILE, M_EDIT, M_VIEW, M_H1, M_LIST, M_MORE, M_CTX, M_TABCTX };
 enum {
-    A_NONE = 0, A_NEW, A_OPEN, A_SAVE, A_SAVEAS, A_PRINT, A_CLOSE, A_EXIT,
+    A_NONE = 0, A_NEW, A_OPEN, A_SAVE, A_SAVEAS, A_PRINT, A_CLOSE, A_CLOSE_OTHERS, A_EXIT,
     A_UNDO, A_REDO, A_CUT, A_COPY, A_PASTE, A_SELALL,
     A_FIND, A_REPLACE, A_TIME,
     A_WORDWRAP, A_STATUSBAR,
@@ -2085,6 +2085,10 @@ static const MenuItemDef menuCtxItems[] = {
     { L"Colar", L"Ctrl+V", A_PASTE },
     { L"Selecionar tudo", L"Ctrl+A", A_SELALL },
 };
+static const MenuItemDef menuTabCtxItems[] = {
+    { L"Fechar", 0, A_CLOSE },
+    { L"Fechar outros", 0, A_CLOSE_OTHERS },
+};
 
 static const MenuItemDef* menu_items(int id, int* count) {
     switch (id) {
@@ -2095,6 +2099,7 @@ static const MenuItemDef* menu_items(int id, int* count) {
     case M_LIST: *count = (int)(sizeof(menuListItems) / sizeof(menuListItems[0])); return menuListItems;
     case M_MORE: *count = (int)(sizeof(menuMoreItems) / sizeof(menuMoreItems[0])); return menuMoreItems;
     case M_CTX: *count = (int)(sizeof(menuCtxItems) / sizeof(menuCtxItems[0])); return menuCtxItems;
+    case M_TABCTX: *count = (int)(sizeof(menuTabCtxItems) / sizeof(menuTabCtxItems[0])); return menuTabCtxItems;
     }
     *count = 0;
     return 0;
@@ -2117,7 +2122,7 @@ static void menu_popup_rect(int id, int* x, int* y, int* w, int* h) {
     *w = S(220);
     *h = count * S(30) + S(8);
     int px, py;
-    if (id == M_CTX) {
+    if (id == M_CTX || id == M_TABCTX) {
         px = g_ctxX; py = g_ctxY;
     } else {
         px = g_ox + S10(menu_anchor_x_dip10(id));
@@ -2125,9 +2130,9 @@ static void menu_popup_rect(int id, int* x, int* y, int* w, int* h) {
     }
     if (px + *w > g_ox + g_contentW - 2) px = g_ox + g_contentW - 2 - *w;
     if (px < g_ox) px = g_ox;
-    if (id == M_CTX) {
+    if (id == M_CTX || id == M_TABCTX) {
         if (py + *h > g_editorBottom) py = g_editorBottom - *h;
-        if (py < g_menuY + g_menuH) py = g_menuY + g_menuH;
+        if (py < 0) py = 0;
     }
     *x = px;
     *y = py;
@@ -4254,6 +4259,14 @@ static void menu_execute(int act) {
     case A_SAVEAS: if (tab_save(t, 1)) { update_window_title(); redraw(); } break;
     case A_PRINT: print_tab(t); break;
     case A_CLOSE: close_tab(g_active); break;
+    case A_CLOSE_OTHERS:
+        while (g_tabCount > 1) {
+            int idx = (g_active == 0) ? 1 : 0;
+            int before = g_tabCount;
+            close_tab(idx);
+            if (g_tabCount == before) break;
+        }
+        break;
     case A_EXIT: PostMessageW(g_hwnd, WM_CLOSE, 0, 0); break;
     case A_UNDO: tab_undo(t); ensure_caret_visible_and_redraw(); break;
     case A_REDO: tab_redo(t); ensure_caret_visible_and_redraw(); break;
@@ -4699,6 +4712,17 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_RBUTTONDOWN: {
         if (g_dlgActive || g_tabCount <= 0) return 0;
         int mx = (short)(lp & 0xFFFF), my = (short)((lp >> 16) & 0xFFFF);
+        if (my >= 0 && my <= g_titleH) {
+            int close = 0;
+            int ti = hit_tab(mx, my, &close);
+            if (ti >= 0) {
+                select_tab(ti);
+                g_ctxX = mx; g_ctxY = my;
+                g_menuOpen = M_TABCTX; g_menuHover = -1;
+                redraw();
+            }
+            return 0;
+        }
         if (my < g_editorTop || my >= g_editorBottom) return 0;
         ensure_active_loaded();
         if (g_findMode) { g_findFocus = -1; g_findAnchor = g_findCursor; g_replaceAnchor = g_replaceCursor; }

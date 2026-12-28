@@ -18,7 +18,8 @@ Smallest/fastest standalone Win32 Notepad replacement.
 - **Startup:** `PerMonitorV2` manifest, `GetCommandLineW` custom parser (`-z` skips IFEO
   `notepad.exe` token, opens all file arguments as tabs), window shown before active-file I/O,
   DWM dark titlebar loaded lazily, restored window rect clamped to the monitor work area.
-- **Editing:** tabs (drag to reorder, middle-click to close, double-click empty strip for new tab),
+- **Editing:** tabs (drag to reorder, middle-click to close, double-click empty strip for new tab,
+  right-click tab menu for Fechar / Fechar outros),
   new/open/save/save as/close, undo/redo (`Ctrl+Z`/`Ctrl+Y`/`Ctrl+Shift+Z`),
   selection (drag with edge auto-scroll, double-click word, Shift+arrows, Ctrl+Shift+word),
   clipboard copy/cut/paste (also Ctrl+Insert / Shift+Delete / Shift+Insert; copied line endings
