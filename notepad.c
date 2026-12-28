@@ -3578,16 +3578,27 @@ static void copy_selection(Tab* t, int cut) {
     wchar_t* wz = (wchar_t*)xalloc((size_t)(wc + 1) * sizeof(wchar_t));
     if (wc > 0) MultiByteToWideChar(CP_UTF8, 0, (const char*)bytes, (int)len, wz, wc);
     wz[wc] = 0;
+    wchar_t* cw = (wchar_t*)xalloc((size_t)(wc * 2 + 1) * sizeof(wchar_t));
+    int cn = 0;
+    for (int i = 0; i < wc; i++) {
+        wchar_t ch = wz[i];
+        if (ch == L'\r' || ch == L'\n') {
+            if (ch == L'\r' && i + 1 < wc && wz[i + 1] == L'\n') i++;
+            cw[cn++] = L'\r';
+            cw[cn++] = L'\n';
+        } else cw[cn++] = ch;
+    }
+    cw[cn] = 0;
     if (OpenClipboard(g_hwnd)) {
         EmptyClipboard();
-        HGLOBAL hg = GlobalAlloc(GMEM_MOVEABLE, (size_t)(wc + 1) * sizeof(wchar_t));
+        HGLOBAL hg = GlobalAlloc(GMEM_MOVEABLE, (size_t)(cn + 1) * sizeof(wchar_t));
         if (hg) {
             void* dst = GlobalLock(hg);
-            if (dst) { memcpy(dst, wz, (size_t)(wc + 1) * sizeof(wchar_t)); GlobalUnlock(hg); SetClipboardData(CF_UNICODETEXT, hg); }
+            if (dst) { memcpy(dst, cw, (size_t)(cn + 1) * sizeof(wchar_t)); GlobalUnlock(hg); SetClipboardData(CF_UNICODETEXT, hg); }
         }
         CloseClipboard();
     }
-    xfree(wz); xfree(bytes);
+    xfree(cw); xfree(wz); xfree(bytes);
     if (cut) {
         tab_edit(t, a, len, 0, 0, 0);
         ensure_caret_visible_and_redraw();
