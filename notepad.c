@@ -1113,6 +1113,8 @@ static int g_findLen = 0;
 static int g_replaceLen = 0;
 static int g_findCursor = 0;
 static int g_replaceCursor = 0;
+static int g_findAnchor = 0;
+static int g_replaceAnchor = 0;
 static int g_skipFindCtrlChar = 0;
 typedef HANDLE HDROP;
 typedef UINT (WINAPI *PDragQueryFileW)(HDROP, UINT, LPWSTR, UINT);
@@ -3040,6 +3042,23 @@ static void draw_findbar(void) {
         int len = f == 0 ? g_findLen : g_replaceLen;
         int tx = r[0] + S(7);
         int ty = r[1] + S(5);
+        if (focused) {
+            int cur = f == 0 ? g_findCursor : g_replaceCursor;
+            int anc = f == 0 ? g_findAnchor : g_replaceAnchor;
+            if (cur < 0) cur = 0;
+            if (cur > len) cur = len;
+            if (anc < 0) anc = 0;
+            if (anc > len) anc = len;
+            if (anc != cur) {
+                int a = anc < cur ? anc : cur;
+                int b = anc < cur ? cur : anc;
+                int sx1 = tx + (a > 0 ? text_width_w(gfx.ui12, txt, a) : 0);
+                int sx2 = tx + text_width_w(gfx.ui12, txt, b);
+                int rr = r[0] + r[2] - S(4);
+                if (sx2 > rr) sx2 = rr;
+                if (sx2 > sx1) fill_rect(sx1, r[1] + S(4), sx2 - sx1, S(20), PX(0x26, 0x4F, 0x78));
+            }
+        }
         if (len > 0) {
             gdi_text_w(gfx.ui12, tx, ty, txt, len, PX(0xFF, 0xFF, 0xFF), r[0], r[1], r[0] + r[2], r[1] + r[3]);
         } else {
@@ -3783,8 +3802,10 @@ static void open_find(int mode) {
     }
     g_findMode = mode;
     g_findFocus = 0;
-    if (g_findText[g_findLen] == 0 && g_findCursor > g_findLen) g_findCursor = g_findLen;
+    if (g_findCursor > g_findLen) g_findCursor = g_findLen;
     if (g_replaceCursor > g_replaceLen) g_replaceCursor = g_replaceLen;
+    g_findAnchor = g_findCursor;
+    g_replaceAnchor = g_replaceCursor;
     compute_layout();
     if (g_tabCount > 0 && g_tabs[g_active].loaded) scroll_to_caret(&g_tabs[g_active]);
     redraw();
@@ -3797,6 +3818,50 @@ static void close_find(void) {
     compute_layout();
     redraw();
 }
+static wchar_t* fld_str(int w) { return w == 0 ? g_findText : g_replaceText; }
+static int* fld_len(int w) { return w == 0 ? &g_findLen : &g_replaceLen; }
+static int* fld_cur(int w) { return w == 0 ? &g_findCursor : &g_replaceCursor; }
+static int* fld_anc(int w) { return w == 0 ? &g_findAnchor : &g_replaceAnchor; }
+static void fld_clamp(int w) {
+    int* len = fld_len(w); int* cur = fld_cur(w); int* anc = fld_anc(w);
+    if (*len < 0) *len = 0;
+    if (*len > 255) *len = 255;
+    if (*cur < 0) *cur = 0; if (*cur > *len) *cur = *len;
+    if (*anc < 0) *anc = 0; if (*anc > *len) *anc = *len;
+}
+static void fld_delete_sel(int w) {
+    fld_clamp(w);
+    wchar_t* field = fld_str(w); int* len = fld_len(w); int* cur = fld_cur(w); int* anc = fld_anc(w);
+    int a = *anc < *cur ? *anc : *cur;
+    int b = *anc < *cur ? *cur : *anc;
+    if (a == b) return;
+    memmove_(&field[a], &field[b], (size_t)(*len - b + 1) * sizeof(wchar_t));
+    *len -= b - a;
+    *cur = a; *anc = a;
+    field[*len] = 0;
+}
+static void fld_copy_sel(int w) {
+    fld_clamp(w);
+    wchar_t* field = fld_str(w); int* cur = fld_cur(w); int* anc = fld_anc(w);
+    int a = *anc < *cur ? *anc : *cur;
+    int b = *anc < *cur ? *cur : *anc;
+    if (a == b) return;
+    int n = b - a;
+    if (!OpenClipboard(g_hwnd)) return;
+    EmptyClipboard();
+    HGLOBAL hg = GlobalAlloc(GMEM_MOVEABLE, (size_t)(n + 1) * sizeof(wchar_t));
+    if (hg) {
+        void* dst = GlobalLock(hg);
+        if (dst) {
+            memcpy(dst, field + a, (size_t)n * sizeof(wchar_t));
+            ((wchar_t*)dst)[n] = 0;
+            GlobalUnlock(hg);
+            SetClipboardData(CF_UNICODETEXT, hg);
+        }
+    }
+    CloseClipboard();
+}
+
 static void set_field_cursor_from_x(int which, int mx) {
     FindLayout fl;
     find_layout(&fl);
@@ -3804,6 +3869,7 @@ static void set_field_cursor_from_x(int which, int mx) {
     wchar_t* txt = which == 0 ? g_findText : g_replaceText;
     int len = which == 0 ? g_findLen : g_replaceLen;
     int* cur = which == 0 ? &g_findCursor : &g_replaceCursor;
+    int* anc = which == 0 ? &g_findAnchor : &g_replaceAnchor;
     int tx = r[0] + S(7);
     int best = 0;
     for (int i = 1; i <= len; i++) {
@@ -3812,6 +3878,7 @@ static void set_field_cursor_from_x(int which, int mx) {
         else break;
     }
     *cur = best;
+    *anc = best;
 }
 
 static void paste_find_field(void) {
@@ -3821,11 +3888,12 @@ static void paste_find_field(void) {
     if (h) {
         const wchar_t* ws = (const wchar_t*)GlobalLock(h);
         if (ws) {
-            wchar_t* field = g_findFocus == 0 ? g_findText : g_replaceText;
-            int* len = g_findFocus == 0 ? &g_findLen : &g_replaceLen;
-            int* cur = g_findFocus == 0 ? &g_findCursor : &g_replaceCursor;
-            if (*cur < 0) *cur = 0;
-            if (*cur > *len) *cur = *len;
+            int w = g_findFocus;
+            fld_delete_sel(w);
+            wchar_t* field = fld_str(w);
+            int* len = fld_len(w);
+            int* cur = fld_cur(w);
+            int* anc = fld_anc(w);
             for (const wchar_t* p = ws; *p && *len < 255; p++) {
                 if (*p == L'\r' || *p == L'\n') continue;
                 memmove_(&field[*cur + 1], &field[*cur], (size_t)(*len - *cur + 1) * sizeof(wchar_t));
@@ -3834,6 +3902,7 @@ static void paste_find_field(void) {
                 (*len)++;
             }
             field[*len] = 0;
+            *anc = *cur;
             GlobalUnlock(h);
         }
     }
@@ -4591,7 +4660,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 }
             }
             click_editor(mx, my, (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0);
-            if (g_findMode) g_findFocus = -1;
+            if (g_findMode) { g_findFocus = -1; g_findAnchor = g_findCursor; g_replaceAnchor = g_replaceCursor; }
             g_dragging = 1;
             SetCapture(hwnd);
             return 0;
@@ -4617,7 +4686,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         int mx = (short)(lp & 0xFFFF), my = (short)((lp >> 16) & 0xFFFF);
         if (my < g_editorTop || my >= g_editorBottom) return 0;
         ensure_active_loaded();
-        if (g_findMode) g_findFocus = -1;
+        if (g_findMode) { g_findFocus = -1; g_findAnchor = g_findCursor; g_replaceAnchor = g_replaceCursor; }
         Tab* t = &g_tabs[g_active];
         u32 pos = editor_pos_from_mouse(mx, my);
         u32 a = t->anchor < t->caret ? t->anchor : t->caret;
@@ -4779,30 +4848,40 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 g_skipFindCtrlChar = 0;
                 if (wc < 32) return 0;
             }
-            wchar_t* field = g_findFocus == 0 ? g_findText : g_replaceText;
-            int* len = g_findFocus == 0 ? &g_findLen : &g_replaceLen;
-            int* cur = g_findFocus == 0 ? &g_findCursor : &g_replaceCursor;
-            if (*cur < 0) *cur = 0;
-            if (*cur > *len) *cur = *len;
+            int w = g_findFocus;
+            fld_clamp(w);
+            wchar_t* field = fld_str(w);
+            int* len = fld_len(w);
+            int* cur = fld_cur(w);
+            int* anc = fld_anc(w);
             if (wc == 8) {
-                int ctrl = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
-                int p = *cur;
-                if (ctrl) {
-                    while (p > 0 && field[p - 1] == L' ') p--;
-                    while (p > 0 && field[p - 1] != L' ') p--;
-                } else if (p > 0) p--;
-                if (p < *cur) {
-                    memmove_(&field[p], &field[*cur], (size_t)(*len - *cur + 1) * sizeof(wchar_t));
-                    *len -= *cur - p;
-                    *cur = p;
+                if (*cur != *anc) {
+                    fld_delete_sel(w);
+                } else if (*cur > 0) {
+                    int ctrl = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
+                    int p = *cur;
+                    if (ctrl) {
+                        while (p > 0 && field[p - 1] == L' ') p--;
+                        while (p > 0 && field[p - 1] != L' ') p--;
+                    } else p--;
+                    if (p < *cur) {
+                        memmove_(&field[p], &field[*cur], (size_t)(*len - *cur + 1) * sizeof(wchar_t));
+                        *len -= *cur - p;
+                        *cur = p;
+                        *anc = p;
+                        field[*len] = 0;
+                    }
+                }
+            } else if (wc >= 32 && wc != 127) {
+                if (*cur != *anc) fld_delete_sel(w);
+                if (*len < 255) {
+                    memmove_(&field[*cur + 1], &field[*cur], (size_t)(*len - *cur + 1) * sizeof(wchar_t));
+                    field[*cur] = wc;
+                    (*cur)++;
+                    (*len)++;
+                    *anc = *cur;
                     field[*len] = 0;
                 }
-            } else if (wc >= 32 && wc != 127 && *len < 255) {
-                memmove_(&field[*cur + 1], &field[*cur], (size_t)(*len - *cur + 1) * sizeof(wchar_t));
-                field[*cur] = wc;
-                (*cur)++;
-                (*len)++;
-                field[*len] = 0;
             }
             redraw();
             return 0;
@@ -4825,39 +4904,59 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         if (g_findMode) {
             if (wp == VK_ESCAPE) { close_find(); return 0; }
             if (wp == VK_F3) { find_step(shift ? -1 : 1); return 0; }
-            if (ctrl && wp == 'F') { g_skipFindCtrlChar = 1; if (g_findMode != 1) open_find(1); else { g_findFocus = 0; redraw(); } return 0; }
-            if (ctrl && wp == 'H') { g_skipFindCtrlChar = 1; if (g_findMode != 2) open_find(2); else { g_findFocus = 0; redraw(); } return 0; }
+            if (ctrl && wp == 'F') { g_skipFindCtrlChar = 1; if (g_findMode != 1) open_find(1); else { if (g_findFocus < 0) g_findAnchor = g_findCursor; g_findFocus = 0; redraw(); } return 0; }
+            if (ctrl && wp == 'H') { g_skipFindCtrlChar = 1; if (g_findMode != 2) open_find(2); else { if (g_findFocus < 0) g_findAnchor = g_findCursor; g_findFocus = 0; redraw(); } return 0; }
             if (g_findFocus >= 0) {
+                int w = g_findFocus;
+                fld_clamp(w);
                 if (wp == VK_RETURN) { if (shift) find_step(-1); else find_enter_key(); return 0; }
-                if (wp == VK_TAB) { if (g_findMode == 2) { g_findFocus = 1 - g_findFocus; redraw(); } return 0; }
+                if (wp == VK_TAB) {
+                    if (g_findMode == 2) {
+                        g_findFocus = 1 - g_findFocus;
+                        fld_clamp(g_findFocus);
+                        *fld_anc(g_findFocus) = *fld_cur(g_findFocus);
+                        redraw();
+                    }
+                    return 0;
+                }
                 if (ctrl && wp == 'V') { paste_find_field(); return 0; }
-                wchar_t* field = g_findFocus == 0 ? g_findText : g_replaceText;
-                int* len = g_findFocus == 0 ? &g_findLen : &g_replaceLen;
-                int* cur = g_findFocus == 0 ? &g_findCursor : &g_replaceCursor;
-                if (*cur < 0) *cur = 0;
-                if (*cur > *len) *cur = *len;
+                if (ctrl && wp == 'A') { *fld_anc(w) = 0; *fld_cur(w) = *fld_len(w); redraw(); return 0; }
+                if (ctrl && wp == 'C') { fld_copy_sel(w); return 0; }
+                if (ctrl && wp == 'X') { fld_copy_sel(w); fld_delete_sel(w); redraw(); return 0; }
+                wchar_t* field = fld_str(w);
+                int* len = fld_len(w);
+                int* cur = fld_cur(w);
+                int* anc = fld_anc(w);
                 if (wp == VK_LEFT) {
-                    if (*cur > 0) {
+                    if (*cur != *anc && !shift) {
+                        *cur = *cur < *anc ? *cur : *anc;
+                    } else if (*cur > 0) {
                         if (ctrl) {
                             while (*cur > 0 && field[*cur - 1] == L' ') (*cur)--;
                             while (*cur > 0 && field[*cur - 1] != L' ') (*cur)--;
                         } else (*cur)--;
                     }
+                    if (!shift) *anc = *cur;
                     redraw(); return 0;
                 }
                 if (wp == VK_RIGHT) {
-                    if (*cur < *len) {
+                    if (*cur != *anc && !shift) {
+                        *cur = *cur > *anc ? *cur : *anc;
+                    } else if (*cur < *len) {
                         if (ctrl) {
                             while (*cur < *len && field[*cur] == L' ') (*cur)++;
                             while (*cur < *len && field[*cur] != L' ') (*cur)++;
                         } else (*cur)++;
                     }
+                    if (!shift) *anc = *cur;
                     redraw(); return 0;
                 }
-                if (wp == VK_HOME) { *cur = 0; redraw(); return 0; }
-                if (wp == VK_END) { *cur = *len; redraw(); return 0; }
+                if (wp == VK_HOME) { *cur = 0; if (!shift) *anc = 0; redraw(); return 0; }
+                if (wp == VK_END) { *cur = *len; if (!shift) *anc = *cur; redraw(); return 0; }
                 if (wp == VK_DELETE) {
-                    if (*cur < *len) {
+                    if (*cur != *anc) {
+                        fld_delete_sel(w);
+                    } else if (*cur < *len) {
                         int p = *cur + 1;
                         if (ctrl) {
                             p = *cur;
@@ -4867,9 +4966,10 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                         if (p > *len) p = *len;
                         memmove_(&field[*cur], &field[p], (size_t)(*len - p + 1) * sizeof(wchar_t));
                         *len -= p - *cur;
+                        *anc = *cur;
                         field[*len] = 0;
-                        redraw();
                     }
+                    redraw();
                     return 0;
                 }
                 if (!ctrl) return 0;
