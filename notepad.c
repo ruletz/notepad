@@ -3789,6 +3789,26 @@ static void close_find(void) {
     compute_layout();
     redraw();
 }
+static void paste_find_field(void) {
+    if (g_findMode == 0 || g_findFocus < 0) return;
+    if (!OpenClipboard(g_hwnd)) return;
+    HANDLE h = GetClipboardData(CF_UNICODETEXT);
+    if (h) {
+        const wchar_t* ws = (const wchar_t*)GlobalLock(h);
+        if (ws) {
+            wchar_t* field = g_findFocus == 0 ? g_findText : g_replaceText;
+            int* len = g_findFocus == 0 ? &g_findLen : &g_replaceLen;
+            for (const wchar_t* p = ws; *p && *len < 255; p++) {
+                if (*p == L'\r' || *p == L'\n') continue;
+                field[(*len)++] = *p;
+            }
+            field[*len] = 0;
+            GlobalUnlock(h);
+        }
+    }
+    CloseClipboard();
+    redraw();
+}
 static void find_step(int dir) {
     if (g_findLen <= 0 || g_tabCount <= 0) return;
     Tab* t = &g_tabs[g_active];
@@ -4761,6 +4781,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             if (g_findFocus >= 0) {
                 if (wp == VK_RETURN) { if (shift) find_step(-1); else find_enter_key(); return 0; }
                 if (wp == VK_TAB) { if (g_findMode == 2) { g_findFocus = 1 - g_findFocus; redraw(); } return 0; }
+                if (ctrl && wp == 'V') { paste_find_field(); return 0; }
                 if (!ctrl) return 0;
             }
         }
