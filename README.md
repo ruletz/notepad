@@ -29,6 +29,8 @@ Smallest/fastest standalone Win32 Notepad replacement.
   caret/selection/click/Home/End/Up/Down mapping across wrapped visual rows with column preservation,
   visual-row wheel/PageUp/PageDown scrolling inside long wrapped lines, and 16 KB per-line
   render buffers so long single-line files display without truncating at 2 KB.
+- **Scrollbar:** custom AA rounded vertical scrollbar for overflowing documents (raw or wrapped rows),
+  proportional draggable thumb, click-track paging, hover/drag highlight, synced with wheel/keys.
 - **Save warning panel:** full-size dark Windows 11-style ContentDialog overlay (505×257 DIP,
   dimmed background, slightly rounded bordered panel, wrapped Portuguese prompt, `Guardar`
   accent button, `Não guardar`, `Cancelar`; AA corners, mouse hover/click and Enter/Esc support).

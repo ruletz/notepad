@@ -1037,6 +1037,11 @@ typedef struct Gfx {
 static Gfx gfx;
 static int g_titleH = 0, g_menuY = 0, g_menuH = 0, g_findH = 0;
 static int g_editorLeft = 0, g_editorRight = 0;
+static int g_sbActive = 0, g_sbVis = 0;
+static int g_sbTrackX = 0, g_sbTrackY = 0, g_sbTrackW = 0;
+static int g_sbThumbY = 0, g_sbThumbH = 0;
+static int g_sbHover = 0, g_sbDragging = 0, g_sbDragOff = 0;
+static u32 g_sbTotalRows = 0, g_sbTopRow = 0;
 static int g_statusTop = 0;
 static int g_ox = 0, g_contentW = 0, g_contentH = 0, g_margin = 0;
 static int g_tabOffPx = 0;
@@ -1950,7 +1955,7 @@ static int count_visible_lines(void) {
 
 static int wrap_max_cols(void) {
     int padL = g_ox + S10(168);
-    int cols = (g_editorRight - padL) / g_cw;
+    int cols = (g_editorRight - padL - S(14)) / g_cw;
     if (cols < 1) cols = 1;
     return cols;
 }
@@ -2139,6 +2144,105 @@ static void scroll_to_caret(Tab* t) {
     }
 }
 
+static void scrollbar_refresh(Tab* t) {
+    g_sbActive = 0;
+    g_sbTotalRows = 0;
+    g_sbTopRow = 0;
+    g_sbVis = count_visible_lines();
+    if (!t || !t->loaded) return;
+    u32 totalRows = 0, top = 0;
+    if (!g_wordWrap) {
+        totalRows = 1 + pt_nl_prefix(&t->pt, t->pt.total);
+        u32 tl = pt_nl_prefix(&t->pt, t->topOffset);
+        if (tl >= totalRows) tl = totalRows - 1;
+        top = tl;
+    } else {
+        u32 lineStart = 0;
+        int guard = 0;
+        while (guard++ < 2000000) {
+            u32 next = 0;
+            u32 rows = line_wrap_rows_at(t, lineStart, &next);
+            if (rows == 0) rows = 1;
+            if (lineStart == t->topOffset) {
+                u32 wr = t->topWrapRow < rows ? t->topWrapRow : rows - 1;
+                top = totalRows + wr;
+            }
+            totalRows += rows;
+            if (next <= lineStart || next >= t->pt.total) break;
+            lineStart = next;
+        }
+        if (t->topOffset >= t->pt.total && totalRows > 0) top = totalRows - 1;
+    }
+    g_sbTotalRows = totalRows;
+    g_sbTopRow = top;
+    if (totalRows <= (u32)g_sbVis) return;
+    int startY = g_editorTop + S(16) - 1;
+    int trackY = startY;
+    int trackH = g_sbVis * g_lineH;
+    if (trackH < 1) return;
+    int sbX = g_editorRight - S(10);
+    int sbW = S(6);
+    int minThumb = S(24);
+    if (minThumb > trackH) minThumb = trackH;
+    int thumbH = (int)((u64)trackH * (u32)g_sbVis / totalRows);
+    if (thumbH < minThumb) thumbH = minThumb;
+    if (thumbH > trackH) thumbH = trackH;
+    u32 maxTop = totalRows - (u32)g_sbVis;
+    int maxThumbY = trackH - thumbH;
+    int thumbY = trackY;
+    if (maxTop > 0 && maxThumbY > 0) {
+        u32 tt = top > maxTop ? maxTop : top;
+        thumbY += (int)((u64)maxThumbY * tt / maxTop);
+    }
+    g_sbTrackX = sbX;
+    g_sbTrackY = trackY;
+    g_sbTrackW = sbW;
+    g_sbThumbY = thumbY;
+    g_sbThumbH = thumbH;
+    g_sbActive = 1;
+}
+
+static void set_top_visual_row(Tab* t, u32 target) {
+    int vis = g_sbVis > 0 ? g_sbVis : count_visible_lines();
+    u32 total = g_sbTotalRows;
+    u32 maxTop = total > (u32)vis ? total - (u32)vis : 0;
+    if (target > maxTop) target = maxTop;
+    if (!g_wordWrap) {
+        u32 ls = 0;
+        for (u32 i = 0; i < target; i++) {
+            u8 tmp[1];
+            u32 next = ls;
+            pt_next_line(&t->pt, ls, tmp, 0, 0, 0, &next);
+            if (next <= ls || next > t->pt.total) break;
+            ls = next;
+        }
+        t->topOffset = ls;
+        t->topWrapRow = 0;
+        return;
+    }
+    u32 lineStart = 0, acc = 0;
+    int guard = 0;
+    while (guard++ < 2000000) {
+        u32 next = 0;
+        u32 rows = line_wrap_rows_at(t, lineStart, &next);
+        if (rows == 0) rows = 1;
+        if (target < acc + rows) {
+            t->topOffset = lineStart;
+            t->topWrapRow = target - acc;
+            return;
+        }
+        acc += rows;
+        if (next <= lineStart || next >= t->pt.total) {
+            t->topOffset = lineStart;
+            t->topWrapRow = rows - 1;
+            return;
+        }
+        lineStart = next;
+    }
+    t->topOffset = 0;
+    t->topWrapRow = 0;
+}
+
 static void wappend(wchar_t* b, int* n, const wchar_t* s) {
     while (*s) b[(*n)++] = *s++;
 }
@@ -2275,6 +2379,16 @@ static void fill_round_rect(int x, int y, int w, int h, int r, u32 col) {
             if (cnt) aa_pixel(px, py, col, (u32)(cnt * 255 / 16));
         }
     }
+}
+
+static void draw_scrollbar(void) {
+    if (!g_sbActive) return;
+    int trackH = g_sbVis * g_lineH;
+    if (trackH < 1) return;
+    int r = g_sbTrackW / 2;
+    fill_round_rect(g_sbTrackX, g_sbTrackY, g_sbTrackW, trackH, r, PX(0x2E, 0x2E, 0x2E));
+    u32 thumbCol = (g_sbDragging || g_sbHover) ? PX(0x86, 0x86, 0x86) : PX(0x5C, 0x5C, 0x5C);
+    fill_round_rect(g_sbTrackX, g_sbThumbY, g_sbTrackW, g_sbThumbH, r, thumbCol);
 }
 
 static void aa_round_top(int x, int y, int w, int h, int r, u32 col) {
@@ -2771,7 +2885,7 @@ static void render_frame(void) {
                             }
                         }
                     }
-                    draw_text(padL, y, disp + start, clen, cText, bg, ox + g_contentW - 2);
+                    draw_text(padL, y, disp + start, clen, cText, bg, ox + g_contentW - S(14));
                     if (hasCaret && caretChunk == r && g_focused && g_caretOn && !g_dlgActive) {
                         int cxp = padL + (int)(caretVisCol - start) * g_cw;
                         fill_rect(cxp, y + gfx.glyphTop, 1, gfx.caretH, cText);
@@ -2788,7 +2902,7 @@ static void render_frame(void) {
                         if (cx2 > cx1) fill_rect(cx1, y, cx2 - cx1, g_lineH, cSel);
                     }
                 }
-                draw_text(padL, y, disp, dl, cText, cEditor, ox + g_contentW - 2);
+                draw_text(padL, y, disp, dl, cText, cEditor, ox + g_contentW - S(14));
                 if (t->caret >= lineStart && t->caret <= lineStart + rawLen && g_focused && g_caretOn && !g_dlgActive) {
                     int cxp = padL;
                     if (t->caret > lineStart) {
@@ -2805,6 +2919,9 @@ static void render_frame(void) {
             lineStart = next;
         }
     }
+
+    scrollbar_refresh(t);
+    draw_scrollbar();
 
     /* status bar */
     int stTop = g_statusTop;
@@ -3827,6 +3944,27 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         }
         if (my >= g_editorTop && my < g_editorBottom) {
             ensure_active_loaded();
+            if (g_sbActive && mx >= g_sbTrackX - S(4) && mx < g_sbTrackX + g_sbTrackW + S(4) &&
+                my >= g_sbTrackY && my < g_sbTrackY + g_sbVis * g_lineH) {
+                Tab* t = &g_tabs[g_active];
+                scrollbar_refresh(t);
+                if (g_sbActive) {
+                    if (my >= g_sbThumbY && my < g_sbThumbY + g_sbThumbH) {
+                        g_sbDragging = 1;
+                        g_sbDragOff = my - g_sbThumbY;
+                        SetCapture(hwnd);
+                    } else {
+                        u32 target;
+                        if (my < g_sbThumbY)
+                            target = g_sbTopRow > (u32)g_sbVis ? g_sbTopRow - (u32)g_sbVis : 0;
+                        else
+                            target = g_sbTopRow + (u32)g_sbVis;
+                        set_top_visual_row(t, target);
+                        redraw();
+                    }
+                    return 0;
+                }
+            }
             click_editor(mx, my, (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0);
             g_dragging = 1;
             SetCapture(hwnd);
@@ -3835,6 +3973,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     }
     case WM_LBUTTONUP:
+        if (g_sbDragging) { g_sbDragging = 0; ReleaseCapture(); redraw(); return 0; }
         if (g_dragging) { g_dragging = 0; ReleaseCapture(); }
         return 0;
     case WM_RBUTTONDOWN: {
@@ -3870,6 +4009,24 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             else if (hit == 103) hov = 103;
             if (hov != g_findHover) { g_findHover = hov; redraw(); }
         }
+        if (g_sbDragging && g_tabCount > 0) {
+            Tab* t = &g_tabs[g_active];
+            if (t->loaded && g_sbActive) {
+                int trackH = g_sbVis * g_lineH;
+                int minY = g_sbTrackY;
+                int maxY = g_sbTrackY + trackH - g_sbThumbH;
+                int thumbTop = my - g_sbDragOff;
+                if (thumbTop < minY) thumbTop = minY;
+                if (thumbTop > maxY) thumbTop = maxY;
+                u32 maxTop = g_sbTotalRows > (u32)g_sbVis ? g_sbTotalRows - (u32)g_sbVis : 0;
+                u32 target = 0;
+                if (maxTop > 0 && maxY > minY)
+                    target = (u32)((u64)maxTop * (u32)(thumbTop - minY) / (u32)(maxY - minY));
+                set_top_visual_row(t, target);
+                redraw();
+            }
+            return 0;
+        }
         if (g_dragging && (wp & MK_LBUTTON) && g_tabCount > 0) {
             Tab* t = &g_tabs[g_active];
             if (t->loaded) {
@@ -3878,6 +4035,12 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 redraw();
             }
         }
+        int sbHov = 0;
+        if (g_sbActive && !g_menuOpen && !g_findMode && !g_dragging && !g_sbDragging) {
+            if (mx >= g_sbTrackX - S(4) && mx < g_sbTrackX + g_sbTrackW + S(4) &&
+                my >= g_sbTrackY && my < g_sbTrackY + g_sbVis * g_lineH) sbHov = 1;
+        }
+        if (sbHov != g_sbHover) { g_sbHover = sbHov; redraw(); }
         return 0;
     }
     case WM_LBUTTONDBLCLK: {
