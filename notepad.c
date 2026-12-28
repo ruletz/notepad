@@ -1447,11 +1447,23 @@ static int write_all(HANDLE h, const void* data, u32 len) {
 }
 
 static int write_file_all(const wchar_t* path, Tab* t) {
-    HANDLE h = CreateFileW(path, GENERIC_WRITE, FILE_SHARE_READ, 0, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, 0);
-    if (h == INVALID_HANDLE_VALUE) return 0;
     u32 total = t->pt.total;
     u8* utf8 = (u8*)xalloc(total ? total : 1);
     if (total) pt_copy(&t->pt, 0, total, utf8);
+    if (t->mapBase) {
+        UnmapViewOfFile(t->mapBase);
+        t->mapBase = 0;
+        if (t->mapHandle) { CloseHandle(t->mapHandle); t->mapHandle = 0; }
+        if (t->fileHandle && t->fileHandle != INVALID_HANDLE_VALUE) { CloseHandle(t->fileHandle); t->fileHandle = 0; }
+        u8* nb = (u8*)xalloc(total ? total : 1);
+        if (total) memcpy(nb, utf8, total);
+        pt_free(&t->pt);
+        t->origOwned = nb;
+        pt_init(&t->pt, nb, total);
+    }
+    HANDLE h = CreateFileW(path, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                           0, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, 0);
+    if (h == INVALID_HANDLE_VALUE) { xfree(utf8); return 0; }
     int ok = 1;
     if (t->enc == 2 || t->enc == 3) {
         int wc = MultiByteToWideChar(CP_UTF8, 0, (char*)utf8, (int)total, 0, 0);

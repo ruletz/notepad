@@ -10,7 +10,8 @@ Smallest/fastest standalone Win32 Notepad replacement.
   fonts/atlas at the new DPI and scaling reference-coordinate chrome proportionally.
 - **Text buffer:** B-tree piece tree with SIMD (`SSE2`) lazy newline counting/finding and typing
   coalescing in the append buffer.
-- **Files:** `ReadFile` under 2 MB, `MapViewOfFile` for large files; newline detection is a
+- **Files:** `ReadFile` under 2 MB, `MapViewOfFile` for large files (rebased to a heap buffer
+  before saving so large mapped files save in place safely); newline detection is a
   lazy 64 KB prefix scan. Multi-file Open dialog; encoding detection/preservation for
   UTF-8, UTF-8 BOM, UTF-16 LE/BE and ANSI with correct status labels and save encoding.
 - **Startup:** `PerMonitorV2` manifest, `GetCommandLineW` custom parser (`-z` skips IFEO
