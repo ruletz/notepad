@@ -41,7 +41,7 @@ Smallest/fastest standalone Win32 Notepad replacement.
   drag-and-drop files onto the window,
   and a minimal lazy session file (debounced auto-save after edits/tab changes/window resize via
   atomic temp write, normal window rect + maximized state) that also restores word wrap, zoom,
-  active tab, last folder, caret and per-tab formatting state.
+  active tab, last folder, caret/scroll position and per-tab formatting state.
 - **Menus:** clickable dark dropdown menus for Ficheiro, Editar, Ver, H1/Títulos, Listas and More,
   with standard Windows shortcuts, Alt+F/E/V menu openers, Up/Down/Left/Right/Enter keyboard
   navigation, hover highlight and Escape/outside-click dismissal; Ver includes checked toggles for

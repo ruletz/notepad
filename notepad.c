@@ -933,7 +933,8 @@ static void ensure_active_loaded(void) {
         t->topOffset = 0;
         t->topWrapRow = 0;
         t->hOffsetCol = 0;
-        t->caret = 0; t->anchor = 0;
+        if (t->caret > t->pt.total) t->caret = t->pt.total;
+        if (t->anchor > t->pt.total) t->anchor = t->pt.total;
     }
 }
 
@@ -1809,9 +1810,11 @@ static void new_tab(void) {
 
 static void select_tab(int idx) {
     if (idx < 0 || idx >= g_tabCount) return;
+    int wasLoaded = g_tabs[idx].loaded;
     g_active = idx;
     ensure_active_loaded();
     ensure_tab_visible();
+    if (!wasLoaded) scroll_to_caret(&g_tabs[g_active]);
     update_window_title();
     schedule_session_save();
     redraw();
@@ -4488,16 +4491,21 @@ static void load_active_after_show(void) {
         }
     }
     /* background is rendered dark anyway */
-    if (g_tabCount > 0 && !g_tabs[g_active].loaded) {
+    if (g_tabCount > 0) {
         Tab* t = &g_tabs[g_active];
-        load_tab_file(t);
-        t->topOffset = 0;
-        t->topWrapRow = 0;
-        t->hOffsetCol = 0;
-        if (t->caret > t->pt.total) t->caret = t->pt.total;
-        if (t->anchor > t->pt.total) t->anchor = t->pt.total;
-        update_window_title();
-        redraw();
+        if (!t->loaded) {
+            load_tab_file(t);
+            t->topOffset = 0;
+            t->topWrapRow = 0;
+            t->hOffsetCol = 0;
+            if (t->caret > t->pt.total) t->caret = t->pt.total;
+            if (t->anchor > t->pt.total) t->anchor = t->pt.total;
+            update_window_title();
+        }
+        if (t->loaded) {
+            scroll_to_caret(t);
+            redraw();
+        }
     }
     SetTimer(g_hwnd, 1, 120, 0);
 }
