@@ -1096,6 +1096,7 @@ static int g_zoom = 100;
 static int g_menuOpen = 0;
 static int g_menuHover = -1;
 static int g_dragging = 0;
+static int g_dragX = 0, g_dragY = 0;
 static int g_wordWrap = 0;
 static int g_showStatus = 1;
 static int g_dlgActive = 0;
@@ -4320,6 +4321,35 @@ static void menu_execute(int act) {
     }
 }
 
+static void drag_select_step(int mx, int my) {
+    if (g_tabCount <= 0) return;
+    Tab* t = &g_tabs[g_active];
+    if (!t->loaded) return;
+    int padL = g_ox + S10(168);
+    int startY = g_editorTop + S(16) - 1;
+    int yLimit = startY + count_visible_lines() * g_lineH;
+    int rightClip = g_ox + g_contentW - S(14);
+    if (my < startY) {
+        wheel_scroll(1);
+        my = startY;
+    } else if (my >= yLimit) {
+        wheel_scroll(-1);
+        my = yLimit - 1;
+    }
+    if (!g_wordWrap) {
+        if (mx < padL) {
+            if (t->hOffsetCol > 0) t->hOffsetCol--;
+            mx = padL;
+        } else if (mx >= rightClip) {
+            if (t->hOffsetCol < g_hsTotalCols) t->hOffsetCol++;
+            mx = rightClip - 1;
+        }
+    }
+    t->caret = editor_pos_from_mouse(mx, my);
+    scroll_to_caret(t);
+    redraw();
+}
+
 static int menu_bar_hit(int mx, int my) {
     if (my < g_menuY || my > g_menuY + g_menuH) return -1;
     int cx = mx - g_ox;
@@ -4541,6 +4571,17 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         } else if (wp == 3) {
             KillTimer(hwnd, 3);
             if (g_needSessionSave) save_session();
+        } else if (wp == 4) {
+            if (g_dragging) {
+                int mx = g_dragX, my = g_dragY;
+                int startY = g_editorTop + S(16) - 1;
+                int yLimit = startY + count_visible_lines() * g_lineH;
+                int padL = g_ox + S10(168);
+                int rightClip = g_ox + g_contentW - S(14);
+                int edge = (my < startY || my >= yLimit) ||
+                           (!g_wordWrap && (mx < padL || mx >= rightClip));
+                if (edge) drag_select_step(mx, my);
+            }
         }
         return 0;
     case WM_SIZE:
@@ -4717,8 +4758,10 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             }
             click_editor(mx, my, (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0);
             if (g_findMode) { g_findFocus = -1; g_findAnchor = g_findCursor; g_replaceAnchor = g_replaceCursor; }
+            g_dragX = mx; g_dragY = my;
             g_dragging = 1;
             SetCapture(hwnd);
+            SetTimer(hwnd, 4, 50, 0);
             return 0;
         }
         return 0;
@@ -4728,7 +4771,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         if (g_tabDragIdx >= 0) { g_tabDragIdx = -1; ReleaseCapture(); return 0; }
         if (g_hsDragging) { g_hsDragging = 0; ReleaseCapture(); redraw(); return 0; }
         if (g_sbDragging) { g_sbDragging = 0; ReleaseCapture(); redraw(); return 0; }
-        if (g_dragging) { g_dragging = 0; ReleaseCapture(); }
+        if (g_dragging) { g_dragging = 0; KillTimer(hwnd, 4); ReleaseCapture(); }
         return 0;
     case WM_MBUTTONDOWN: {
         if (g_dlgActive || g_tabCount <= 0) return 0;
@@ -4843,32 +4886,8 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         }
         if (g_dragging && (wp & MK_LBUTTON) && g_tabCount > 0) {
-            Tab* t = &g_tabs[g_active];
-            if (t->loaded) {
-                int padL = g_ox + S10(168);
-                int startY = g_editorTop + S(16) - 1;
-                int yLimit = startY + count_visible_lines() * g_lineH;
-                int rightClip = g_ox + g_contentW - S(14);
-                if (my < startY) {
-                    wheel_scroll(1);
-                    my = startY;
-                } else if (my >= yLimit) {
-                    wheel_scroll(-1);
-                    my = yLimit - 1;
-                }
-                if (!g_wordWrap) {
-                    if (mx < padL) {
-                        if (t->hOffsetCol > 0) t->hOffsetCol--;
-                        mx = padL;
-                    } else if (mx >= rightClip) {
-                        if (t->hOffsetCol < g_hsTotalCols) t->hOffsetCol++;
-                        mx = rightClip - 1;
-                    }
-                }
-                t->caret = editor_pos_from_mouse(mx, my);
-                scroll_to_caret(t);
-                redraw();
-            }
+            g_dragX = mx; g_dragY = my;
+            drag_select_step(mx, my);
         }
         int sbHov = 0;
         if (g_sbActive && !g_menuOpen && !g_findMode && !g_dragging && !g_sbDragging) {

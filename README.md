@@ -21,7 +21,7 @@ Smallest/fastest standalone Win32 Notepad replacement.
 - **Editing:** tabs (drag to reorder, middle-click to close, double-click empty strip for new tab,
   right-click tab menu for Fechar / Fechar outros / Fechar todos),
   new/open/save/save as/close, undo/redo (`Ctrl+Z`/`Ctrl+Y`/`Ctrl+Shift+Z`),
-  selection (drag with edge auto-scroll, double-click word, Shift+arrows, Ctrl+Shift+word),
+  selection (drag with continuous edge auto-scroll, double-click word, Shift+arrows, Ctrl+Shift+word),
   clipboard copy/cut/paste (also Ctrl+Insert / Shift+Delete / Shift+Insert; copied line endings
   normalized to CRLF, pasted line endings normalized to the document’s style), right-click context menu,
   Ctrl+Left/Right word navigation, Ctrl+Backspace/Ctrl+Delete word deletion, blinking caret,
