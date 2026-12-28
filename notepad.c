@@ -3778,6 +3778,7 @@ static void open_find(int mode) {
     g_findMode = mode;
     g_findFocus = 0;
     compute_layout();
+    if (g_tabCount > 0 && g_tabs[g_active].loaded) scroll_to_caret(&g_tabs[g_active]);
     redraw();
 }
 static void close_find(void) {
