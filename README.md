@@ -38,7 +38,7 @@ Smallest/fastest standalone Win32 Notepad replacement.
   Ctrl+Backspace/Ctrl+V/Ctrl+A/Ctrl+C/Ctrl+X/Ctrl+Z/Ctrl+Y (field undo/redo), selection with mouse drag/double-click word/Shift+arrows/Home/End and
   Left/Right/Home/End/Delete/Ctrl+word cursor editing, Portuguese labels/placeholders; clicking
   the editor switches typing focus back to the document, clicking a field refocuses it and places
-  the cursor from click x), `F5` inserts locale time/date (Edit → `Hora/data`),
+  the cursor from click x; Ctrl+F/Ctrl+H from editor selects the existing query), `F5` inserts locale time/date (Edit → `Hora/data`),
   drag-and-drop files onto the window,
   and a minimal lazy session file (debounced auto-save after edits/tab changes/window resize via
   atomic temp write, normal window rect + maximized state) that also restores word wrap, zoom,

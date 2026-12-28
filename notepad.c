@@ -5255,8 +5255,8 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         if (g_findMode) {
             if (wp == VK_ESCAPE) { close_find(); return 0; }
             if (wp == VK_F3) { find_step(shift ? -1 : 1); return 0; }
-            if (ctrl && wp == 'F') { g_skipFindCtrlChar = 1; if (g_findMode != 1) open_find(1); else { if (g_findFocus < 0) g_findAnchor = g_findCursor; g_findFocus = 0; redraw(); } return 0; }
-            if (ctrl && wp == 'H') { g_skipFindCtrlChar = 1; if (g_findMode != 2) open_find(2); else { if (g_findFocus < 0) g_findAnchor = g_findCursor; g_findFocus = 0; redraw(); } return 0; }
+            if (ctrl && wp == 'F') { g_skipFindCtrlChar = 1; if (g_findMode != 1) open_find(1); else { if (g_findFocus < 0) { g_findAnchor = 0; g_findCursor = g_findLen; } g_findFocus = 0; redraw(); } return 0; }
+            if (ctrl && wp == 'H') { g_skipFindCtrlChar = 1; if (g_findMode != 2) open_find(2); else { if (g_findFocus < 0) { g_findAnchor = 0; g_findCursor = g_findLen; } g_findFocus = 0; redraw(); } return 0; }
             if (g_findFocus >= 0) {
                 int w = g_findFocus;
                 fld_clamp(w);
