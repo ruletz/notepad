@@ -43,8 +43,9 @@ Smallest/fastest standalone Win32 Notepad replacement.
   render buffers so long single-line files display without truncating at 2 KB.
 - **Printing:** Ficheiro → `Imprimir...` (`Ctrl+P`) uses the native Print dialog and prints
   paginated Consolas text with tab stops and long-line wrapping.
-- **Scrollbar:** custom AA rounded vertical scrollbar for overflowing documents (raw or wrapped rows),
-  horizontal scrollbar for non-wrapped long lines (per-tab cached max line width), proportional
+- **Scrollbar:** custom AA rounded vertical scrollbar for overflowing documents (raw or wrapped rows,
+  cached visual-row totals/top mapping), horizontal scrollbar for non-wrapped long lines
+  (per-tab cached max line width), proportional
   draggable thumbs, click-track paging, hover/drag highlight, synced with wheel/keys; caret
   auto-scrolls horizontally, Shift+wheel scrolls sideways.
 - **Save warning panel:** full-size dark Windows 11-style ContentDialog overlay (505×257 DIP,

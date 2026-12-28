@@ -671,6 +671,14 @@ typedef struct Tab {
     int charCacheValid;
     u32 maxColsCache;
     int maxColsValid;
+    u32 wrapRowsCache;
+    u32 wrapRowsColsCache;
+    int wrapRowsValid;
+    u32 wrapTopCache;
+    u32 wrapTopColsCache;
+    u32 wrapTopOffsetCache;
+    u32 wrapTopWrapRowCache;
+    int wrapTopValid;
 } Tab;
 
 static Tab g_tabs[MAX_TABS];
@@ -989,6 +997,8 @@ static void tab_edit(Tab* t, u32 pos, u32 delLen, const u8* ins, u32 insLen, int
     t->dirty = 1;
     t->charCacheValid = 0;
     t->maxColsValid = 0;
+    t->wrapRowsValid = 0;
+    t->wrapTopValid = 0;
     schedule_session_save();
     update_window_title();
 }
@@ -1011,6 +1021,8 @@ static void tab_undo(Tab* t) {
     t->dirty = 1;
     t->charCacheValid = 0;
     t->maxColsValid = 0;
+    t->wrapRowsValid = 0;
+    t->wrapTopValid = 0;
     schedule_session_save();
     if (t->redoCount >= MAX_UNDO) { xfree(t->redo[0].del); xfree(t->redo[0].ins); for (int i = 1; i < MAX_UNDO; i++) t->redo[i - 1] = t->redo[i]; t->redoCount--; }
     t->redo[t->redoCount++] = op;
@@ -1025,6 +1037,8 @@ static void tab_redo(Tab* t) {
     t->dirty = 1;
     t->charCacheValid = 0;
     t->maxColsValid = 0;
+    t->wrapRowsValid = 0;
+    t->wrapTopValid = 0;
     schedule_session_save();
     if (t->undoCount >= MAX_UNDO) { xfree(t->undo[0].del); xfree(t->undo[0].ins); for (int i = 1; i < MAX_UNDO; i++) t->undo[i - 1] = t->undo[i]; t->undoCount--; }
     t->undo[t->undoCount++] = op;
@@ -2437,21 +2451,61 @@ static void scrollbar_refresh(Tab* t) {
         if (tl >= totalRows) tl = totalRows - 1;
         top = tl;
     } else {
-        u32 lineStart = 0;
-        int guard = 0;
-        while (guard++ < 2000000) {
-            u32 next = 0;
-            u32 rows = line_wrap_rows_at(t, lineStart, &next);
-            if (rows == 0) rows = 1;
-            if (lineStart == t->topOffset) {
-                u32 wr = t->topWrapRow < rows ? t->topWrapRow : rows - 1;
-                top = totalRows + wr;
+        int wcols = wrap_max_cols();
+        if (t->wrapRowsValid && t->wrapRowsColsCache == (u32)wcols) {
+            totalRows = t->wrapRowsCache;
+            if (t->wrapTopValid && t->wrapTopColsCache == (u32)wcols &&
+                t->wrapTopOffsetCache == t->topOffset && t->wrapTopWrapRowCache == t->topWrapRow) {
+                top = t->wrapTopCache;
+            } else {
+                u32 lineStart = 0, acc = 0;
+                int guard = 0;
+                top = 0;
+                while (guard++ < 2000000) {
+                    u32 next = 0;
+                    u32 rows = line_wrap_rows_at(t, lineStart, &next);
+                    if (rows == 0) rows = 1;
+                    if (lineStart == t->topOffset) {
+                        u32 wr = t->topWrapRow < rows ? t->topWrapRow : rows - 1;
+                        top = acc + wr;
+                        break;
+                    }
+                    acc += rows;
+                    if (next <= lineStart || next >= t->pt.total) break;
+                    lineStart = next;
+                }
+                if (t->topOffset >= t->pt.total && totalRows > 0) top = totalRows - 1;
+                t->wrapTopCache = top;
+                t->wrapTopColsCache = (u32)wcols;
+                t->wrapTopOffsetCache = t->topOffset;
+                t->wrapTopWrapRowCache = t->topWrapRow;
+                t->wrapTopValid = 1;
             }
-            totalRows += rows;
-            if (next <= lineStart || next >= t->pt.total) break;
-            lineStart = next;
+        } else {
+            u32 lineStart = 0;
+            int guard = 0;
+            while (guard++ < 2000000) {
+                u32 next = 0;
+                u32 rows = line_wrap_rows_at(t, lineStart, &next);
+                if (rows == 0) rows = 1;
+                if (lineStart == t->topOffset) {
+                    u32 wr = t->topWrapRow < rows ? t->topWrapRow : rows - 1;
+                    top = totalRows + wr;
+                }
+                totalRows += rows;
+                if (next <= lineStart || next >= t->pt.total) break;
+                lineStart = next;
+            }
+            if (t->topOffset >= t->pt.total && totalRows > 0) top = totalRows - 1;
+            t->wrapRowsCache = totalRows;
+            t->wrapRowsColsCache = (u32)wcols;
+            t->wrapRowsValid = 1;
+            t->wrapTopCache = top;
+            t->wrapTopColsCache = (u32)wcols;
+            t->wrapTopOffsetCache = t->topOffset;
+            t->wrapTopWrapRowCache = t->topWrapRow;
+            t->wrapTopValid = 1;
         }
-        if (t->topOffset >= t->pt.total && totalRows > 0) top = totalRows - 1;
     }
     g_sbTotalRows = totalRows;
     g_sbTopRow = top;
