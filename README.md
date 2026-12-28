@@ -15,13 +15,15 @@ Smallest/fastest standalone Win32 Notepad replacement.
 - **Startup:** `PerMonitorV2` manifest, `GetCommandLineW` custom parser (`-z` skips IFEO
   `notepad.exe` token, opens all file arguments as tabs), window shown before active-file I/O,
   DWM dark titlebar loaded lazily, restored window rect clamped to the monitor work area.
-- **Editing:** tabs, new/open/save/save as/close, undo/redo, selection (drag, double-click word,
-  Shift+arrows, Ctrl+Shift+word), clipboard copy/cut/paste, right-click context menu,
-  Ctrl+Left/Right word navigation, Ctrl+Backspace/Ctrl+Delete word deletion, blinking caret,
+- **Editing:** tabs (drag to reorder, middle-click to close), new/open/save/save as/close,
+  undo/redo, selection (drag, double-click word, Shift+arrows, Ctrl+Shift+word),
+  clipboard copy/cut/paste, right-click context menu, Ctrl+Left/Right word navigation,
+  Ctrl+Backspace/Ctrl+Delete word deletion, blinking caret,
   bold/italic wrapping, H1/list prefixes, arrows/home/end/PageUp/PageDown keys, mouse wheel,
   Shift+wheel horizontal scroll, Ctrl+wheel/Ctrl+± zoom, status bar (Ln/Col/chars/encoding/EOL/zoom),
   dirty title, Find/Replace bar (`Ctrl+F` prefilled from selection, `Ctrl+H`, `F3`, `Shift+F3`,
-  match-case toggle, Portuguese labels/placeholders), drag-and-drop files onto the window,
+  `Shift+Enter` previous, match-case toggle, Portuguese labels/placeholders), drag-and-drop files
+  onto the window,
   and a minimal lazy session file that also restores word wrap, zoom and per-tab formatting state.
 - **Menus:** clickable dark dropdown menus for Ficheiro, Editar, Ver, H1/Títulos, Listas and More,
   with standard Windows shortcuts, hover highlight and Escape/outside-click dismissal.

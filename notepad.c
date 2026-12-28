@@ -1043,6 +1043,7 @@ static int g_sbActive = 0, g_sbVis = 0;
 static int g_sbTrackX = 0, g_sbTrackY = 0, g_sbTrackW = 0;
 static int g_sbThumbY = 0, g_sbThumbH = 0;
 static int g_sbHover = 0, g_sbDragging = 0, g_sbDragOff = 0;
+static int g_tabDragIdx = -1, g_tabDragStartX = 0;
 static u32 g_sbTotalRows = 0, g_sbTopRow = 0;
 static int g_hsActive = 0, g_hsVisCols = 0;
 static int g_hsTrackX = 0, g_hsTrackY = 0, g_hsTrackW = 0, g_hsTrackH = 0;
@@ -1569,6 +1570,23 @@ static void select_tab(int idx) {
     if (idx < 0 || idx >= g_tabCount) return;
     g_active = idx;
     ensure_active_loaded();
+    ensure_tab_visible();
+    update_window_title();
+    redraw();
+}
+
+static void move_tab_index(int from, int to) {
+    if (from < 0 || from >= g_tabCount || to < 0 || to >= g_tabCount || from == to) return;
+    static Tab tmp;
+    tmp = g_tabs[from];
+    if (from < to) {
+        for (int i = from; i < to; i++) g_tabs[i] = g_tabs[i + 1];
+        g_tabs[to] = tmp;
+    } else {
+        for (int i = from; i > to; i--) g_tabs[i] = g_tabs[i - 1];
+        g_tabs[to] = tmp;
+    }
+    g_active = to;
     ensure_tab_visible();
     update_window_title();
     redraw();
@@ -4034,7 +4052,15 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             }
             int close = 0;
             int ti = hit_tab(mx, my, &close);
-            if (ti >= 0) { if (close) close_tab(ti); else select_tab(ti); }
+            if (ti >= 0) {
+                if (close) close_tab(ti);
+                else {
+                    select_tab(ti);
+                    g_tabDragIdx = ti;
+                    g_tabDragStartX = mx;
+                    SetCapture(hwnd);
+                }
+            }
             return 0;
         }
         if (my >= g_menuY && my <= g_editorTop) {
@@ -4104,10 +4130,19 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     }
     case WM_LBUTTONUP:
+        if (g_tabDragIdx >= 0) { g_tabDragIdx = -1; ReleaseCapture(); return 0; }
         if (g_hsDragging) { g_hsDragging = 0; ReleaseCapture(); redraw(); return 0; }
         if (g_sbDragging) { g_sbDragging = 0; ReleaseCapture(); redraw(); return 0; }
         if (g_dragging) { g_dragging = 0; ReleaseCapture(); }
         return 0;
+    case WM_MBUTTONDOWN: {
+        if (g_dlgActive || g_tabCount <= 0) return 0;
+        int mx = (short)(lp & 0xFFFF), my = (short)((lp >> 16) & 0xFFFF);
+        int close = 0;
+        int ti = hit_tab(mx, my, &close);
+        if (ti >= 0) close_tab(ti);
+        return 0;
+    }
     case WM_RBUTTONDOWN: {
         if (g_dlgActive || g_tabCount <= 0) return 0;
         int mx = (short)(lp & 0xFFFF), my = (short)((lp >> 16) & 0xFFFF);
@@ -4140,6 +4175,21 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             else if (hit == 102) hov = 102;
             else if (hit == 103) hov = 103;
             if (hov != g_findHover) { g_findHover = hov; redraw(); }
+        }
+        if (g_tabDragIdx >= 0 && (wp & MK_LBUTTON) && g_tabCount > 1) {
+            int dx = mx - g_tabDragStartX;
+            if (dx < 0) dx = -dx;
+            if (dx > S(8)) {
+                int target = (mx - (g_ox + S10(464)) + g_tabOffPx) / g_tabW;
+                if (target < 0) target = 0;
+                if (target >= g_tabCount) target = g_tabCount - 1;
+                if (target != g_tabDragIdx) {
+                    move_tab_index(g_tabDragIdx, target);
+                    g_tabDragIdx = target;
+                    g_tabDragStartX = mx;
+                }
+            }
+            return 0;
         }
         if (g_hsDragging && g_tabCount > 0) {
             Tab* t = &g_tabs[g_active];
@@ -4258,7 +4308,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         int shift = (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
         if (g_findMode) {
             if (wp == VK_ESCAPE) { close_find(); return 0; }
-            if (wp == VK_RETURN) { find_enter_key(); return 0; }
+            if (wp == VK_RETURN) { if (shift) find_step(-1); else find_enter_key(); return 0; }
             if (wp == VK_F3) { find_step(shift ? -1 : 1); return 0; }
             if (wp == VK_TAB) { if (g_findMode == 2) { g_findFocus = 1 - g_findFocus; redraw(); } return 0; }
             if (ctrl && wp == 'F') { g_skipFindCtrlChar = 1; if (g_findMode != 1) open_find(1); else { g_findFocus = 0; redraw(); } return 0; }
