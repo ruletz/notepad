@@ -3,8 +3,8 @@
 Smallest/fastest standalone Win32 Notepad replacement.
 
 - **Language:** no-CRT C (`cl /NODEFAULTLIB`, entry point `entry`, links only `kernel32.lib`,
-  `user32.lib`, `gdi32.lib`; `comdlg32.dll` and `shell32.dll` loaded lazily for Open/Save As
-  and drag-and-drop).
+  `user32.lib`, `gdi32.lib`; `comdlg32.dll` and `shell32.dll` loaded lazily for
+  Open/Save As/Print and drag-and-drop).
 - **Renderer:** CPU ASCII glyph atlas + `CreateDIBSection` 32-bit backbuffer, single `BitBlt`
   per paint; `ExtTextOutW` fallback for non-ASCII UTF-8.
 - **Text buffer:** B-tree piece tree with SIMD (`SSE2`) lazy newline counting/finding and typing
@@ -35,6 +35,8 @@ Smallest/fastest standalone Win32 Notepad replacement.
   caret/selection/click/Home/End/Up/Down mapping across wrapped visual rows with column preservation,
   visual-row wheel/PageUp/PageDown scrolling inside long wrapped lines, and 16 KB per-line
   render buffers so long single-line files display without truncating at 2 KB.
+- **Printing:** Ficheiro → `Imprimir...` (`Ctrl+P`) uses the native Print dialog and prints
+  paginated Consolas text with tab stops and long-line wrapping.
 - **Scrollbar:** custom AA rounded vertical scrollbar for overflowing documents (raw or wrapped rows),
   horizontal scrollbar for non-wrapped long lines, proportional draggable thumbs, click-track paging,
   hover/drag highlight, synced with wheel/keys; caret auto-scrolls horizontally, Shift+wheel scrolls

@@ -1385,9 +1385,11 @@ static void draw_triangle(int x, int y, int w, int h, int right, u32 col) {
 /* ---------------- file I/O, dialogs, clipboard ---------------- */
 typedef BOOL (WINAPI *PGetOpenFileNameW)(LPOPENFILENAMEW);
 typedef BOOL (WINAPI *PGetSaveFileNameW)(LPOPENFILENAMEW);
+typedef BOOL (WINAPI *PPrintDlgW)(LPPRINTDLGW);
 static HMODULE g_comdlg = 0;
 static PGetOpenFileNameW pGetOpen = 0;
 static PGetSaveFileNameW pGetSave = 0;
+static PPrintDlgW pPrintDlg = 0;
 static void ensure_shell32(void) {
     if (!pDragAcceptFiles) {
         HMODULE sh = LoadLibraryW(L"shell32.dll");
@@ -1405,6 +1407,7 @@ static void ensure_comdlg(void) {
         if (g_comdlg) {
             pGetOpen = (PGetOpenFileNameW)(void*)GetProcAddress(g_comdlg, "GetOpenFileNameW");
             pGetSave = (PGetSaveFileNameW)(void*)GetProcAddress(g_comdlg, "GetSaveFileNameW");
+            pPrintDlg = (PPrintDlgW)(void*)GetProcAddress(g_comdlg, "PrintDlgW");
         }
     }
 }
@@ -1527,6 +1530,130 @@ static void open_path_in_tab(const wchar_t* path) {
     update_window_title();
     schedule_session_save();
     redraw();
+}
+
+static int print_flush_chunk(HDC dc, const wchar_t* s, int n, int mx, int* y, int lineH, int pageH, int my) {
+    if (*y + lineH > pageH - my) {
+        if (!EndPage(dc)) return 0;
+        if (StartPage(dc) <= 0) return 0;
+        *y = my;
+    }
+    if (n > 0) TextOutW(dc, mx, *y, s, n);
+    *y += lineH;
+    return 1;
+}
+
+static void print_text_to_dc(Tab* t, HDC dc) {
+    int dpiY = GetDeviceCaps(dc, LOGPIXELSY);
+    int dpiX = GetDeviceCaps(dc, LOGPIXELSX);
+    int pageW = GetDeviceCaps(dc, HORZRES);
+    int pageH = GetDeviceCaps(dc, VERTRES);
+    if (dpiY <= 0) dpiY = 96;
+    if (dpiX <= 0) dpiX = 96;
+    if (pageW <= 0 || pageH <= 0) return;
+    int fontH = -MulDiv(11, dpiY, 72);
+    if (fontH > -4) fontH = -4;
+    HFONT font = CreateFontW(fontH, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET,
+                             OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, DEFAULT_QUALITY,
+                             FIXED_PITCH | FF_MODERN, L"Consolas");
+    if (!font) return;
+    HFONT oldF = SelectObject(dc, font);
+    SetBkMode(dc, TRANSPARENT);
+    SetTextColor(dc, RGB(0, 0, 0));
+    TEXTMETRICW tm;
+    GetTextMetricsW(dc, &tm);
+    int lineH = tm.tmHeight + tm.tmExternalLeading;
+    if (lineH < 1) lineH = 1;
+    int cw = tm.tmAveCharWidth;
+    if (cw < 1) cw = 1;
+    int mx = MulDiv(3, dpiX, 4);
+    int my = MulDiv(3, dpiY, 4);
+    if (mx * 2 > pageW / 2) mx = pageW / 8;
+    if (my * 2 > pageH / 4) my = pageH / 12;
+    int cols = (pageW - 2 * mx) / cw;
+    if (cols < 8) cols = 8;
+    u32 total = t->pt.total;
+    u8* utf8 = (u8*)xalloc(total ? total : 1);
+    if (total) pt_copy(&t->pt, 0, total, utf8);
+    int wc = total ? MultiByteToWideChar(CP_UTF8, 0, (char*)utf8, (int)total, 0, 0) : 0;
+    wchar_t* ws = (wchar_t*)xalloc((size_t)(wc + 1) * sizeof(wchar_t));
+    if (wc > 0) MultiByteToWideChar(CP_UTF8, 0, (char*)utf8, (int)total, ws, wc);
+    ws[wc] = 0;
+    xfree(utf8);
+    wchar_t* out = (wchar_t*)xalloc((size_t)(cols + 2) * sizeof(wchar_t));
+    DOCINFOW di;
+    memset(&di, 0, sizeof(di));
+    di.cbSize = sizeof(di);
+    di.lpszDocName = L"Bloco de notas";
+    int ok = 1;
+    if (StartDocW(dc, &di) <= 0) ok = 0;
+    if (ok) {
+        if (StartPage(dc) <= 0) ok = 0;
+        int y = my;
+        int p = 0;
+        if (wc == 0) ok = print_flush_chunk(dc, out, 0, mx, &y, lineH, pageH, my);
+        while (ok && p < wc) {
+            int outN = 0, tabCol = 0, had = 0;
+            while (p < wc && ws[p] != L'\r' && ws[p] != L'\n') {
+                wchar_t ch = ws[p++];
+                had = 1;
+                if (ch == L'\t') {
+                    int spaces = 8 - (tabCol & 7);
+                    while (spaces-- > 0) {
+                        out[outN++] = L' ';
+                        tabCol++;
+                        if (outN >= cols) {
+                            ok = print_flush_chunk(dc, out, outN, mx, &y, lineH, pageH, my);
+                            outN = 0;
+                            if (!ok) break;
+                        }
+                    }
+                } else {
+                    out[outN++] = ch;
+                    tabCol++;
+                    if (outN >= cols) {
+                        ok = print_flush_chunk(dc, out, outN, mx, &y, lineH, pageH, my);
+                        outN = 0;
+                    }
+                }
+                if (!ok) break;
+            }
+            if (ok && (outN > 0 || !had)) ok = print_flush_chunk(dc, out, outN, mx, &y, lineH, pageH, my);
+            if (ok && p < wc) {
+                if (ws[p] == L'\r' && p + 1 < wc && ws[p + 1] == L'\n') p += 2;
+                else p++;
+            }
+        }
+        if (ok) {
+            if (!EndPage(dc)) ok = 0;
+            if (ok) EndDoc(dc);
+            else AbortDoc(dc);
+        } else {
+            EndPage(dc);
+            EndDoc(dc);
+        }
+    }
+    xfree(out);
+    xfree(ws);
+    SelectObject(dc, oldF);
+    DeleteObject(font);
+}
+
+static void print_tab(Tab* t) {
+    if (!t || !t->loaded) return;
+    ensure_comdlg();
+    if (!pPrintDlg) return;
+    PRINTDLGW pd;
+    memset(&pd, 0, sizeof(pd));
+    pd.lStructSize = sizeof(pd);
+    pd.hwndOwner = g_hwnd;
+    pd.Flags = PD_RETURNDC | PD_NOSELECTION | PD_NOPAGENUMS;
+    if (pPrintDlg(&pd) && pd.hDC) {
+        print_text_to_dc(t, pd.hDC);
+        DeleteDC(pd.hDC);
+    }
+    if (pd.hDevMode) GlobalFree(pd.hDevMode);
+    if (pd.hDevNames) GlobalFree(pd.hDevNames);
 }
 
 static void open_file_dialog(void) {
@@ -1818,7 +1945,7 @@ static void schedule_session_save(void) {
 /* ---------------- menus ---------------- */
 enum { M_NONE = 0, M_FILE, M_EDIT, M_VIEW, M_H1, M_LIST, M_MORE, M_CTX };
 enum {
-    A_NONE = 0, A_NEW, A_OPEN, A_SAVE, A_SAVEAS, A_CLOSE, A_EXIT,
+    A_NONE = 0, A_NEW, A_OPEN, A_SAVE, A_SAVEAS, A_PRINT, A_CLOSE, A_EXIT,
     A_UNDO, A_REDO, A_CUT, A_COPY, A_PASTE, A_SELALL,
     A_FIND, A_REPLACE, A_TIME,
     A_WORDWRAP,
@@ -1836,6 +1963,7 @@ static const MenuItemDef menuFileItems[] = {
     { L"Abrir...", L"Ctrl+O", A_OPEN },
     { L"Guardar", L"Ctrl+S", A_SAVE },
     { L"Guardar como...", L"Ctrl+Shift+S", A_SAVEAS },
+    { L"Imprimir...", L"Ctrl+P", A_PRINT },
     { L"Fechar separador", L"Ctrl+W", A_CLOSE },
     { L"Sair", L"Alt+F4", A_EXIT },
 };
@@ -3839,6 +3967,7 @@ static void menu_execute(int act) {
     case A_OPEN: open_file_dialog(); break;
     case A_SAVE: if (tab_save(t, 0)) { update_window_title(); redraw(); } break;
     case A_SAVEAS: if (tab_save(t, 1)) { update_window_title(); redraw(); } break;
+    case A_PRINT: print_tab(t); break;
     case A_CLOSE: close_tab(g_active); break;
     case A_EXIT: PostMessageW(g_hwnd, WM_CLOSE, 0, 0); break;
     case A_UNDO: tab_undo(t); ensure_caret_visible_and_redraw(); break;
@@ -4440,6 +4569,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             case VK_OEM_MINUS: case VK_SUBTRACT: set_zoom(g_zoom - 10); return 0;
             case '0': case VK_NUMPAD0: set_zoom(100); return 0;
             case 'O': open_file_dialog(); return 0;
+            case 'P': print_tab(t); return 0;
             case 'S': tab_save(t, shift); update_window_title(); redraw(); return 0;
             case 'W': close_tab(g_active); return 0;
             case VK_TAB:
