@@ -697,6 +697,7 @@ static int g_needSessionSave = 0;
 static int g_haveSavedRect = 0;
 static int g_savedX = -1, g_savedY = -1, g_savedW = 0, g_savedH = 0;
 static int g_startMaximized = 0;
+static wchar_t g_lastDir[PATH_CAP];
 #define MAX_CLI_FILES 64
 static wchar_t g_cliFiles[MAX_CLI_FILES][PATH_CAP];
 static int g_cliCount = 0;
@@ -1482,6 +1483,17 @@ static void ensure_comdlg(void) {
     }
 }
 
+static void update_last_dir(const wchar_t* path) {
+    const wchar_t* slash = 0;
+    for (const wchar_t* p = path; *p; p++) if (*p == L'\\' || *p == L'/') slash = p;
+    if (!slash) return;
+    u32 len = (u32)(slash - path);
+    if (len == 2 && path[1] == L':') len = 3;
+    if (len >= PATH_CAP) len = PATH_CAP - 1;
+    for (u32 i = 0; i < len; i++) g_lastDir[i] = path[i];
+    g_lastDir[len] = 0;
+}
+
 static int write_all(HANDLE h, const void* data, u32 len) {
     const u8* p = (const u8*)data;
     while (len) {
@@ -1564,9 +1576,11 @@ static int tab_save(Tab* t, int saveAs) {
         ofn.lpstrFile = file;
         ofn.nMaxFile = PATH_CAP;
         ofn.lpstrDefExt = L"txt";
+        if (g_lastDir[0]) ofn.lpstrInitialDir = g_lastDir;
         ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST;
         if (!pGetSave(&ofn)) return 0;
         wcopy(t->path, file, PATH_CAP);
+        update_last_dir(t->path);
         set_title_basename(t);
     }
     if (!write_file_all(t->path, t)) return 0;
@@ -1601,6 +1615,7 @@ static void open_path_in_tab(const wchar_t* path) {
     }
     Tab* t = &g_tabs[idx];
     wcopy(t->path, path, PATH_CAP);
+    update_last_dir(t->path);
     set_title_basename(t);
     t->enc = 5; t->newline = 1;
     load_tab_file(t);
@@ -1750,6 +1765,7 @@ static void open_file_dialog(void) {
     ofn.lpstrFilter = L"Text documents (*.txt)\0*.txt\0All files (*.*)\0*.*\0";
     ofn.lpstrFile = file;
     ofn.nMaxFile = 32768;
+    if (g_lastDir[0]) ofn.lpstrInitialDir = g_lastDir;
     ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_ALLOWMULTISELECT | OFN_EXPLORER;
     if (pGetOpen(&ofn)) {
         u32 fl = wlen(file);
