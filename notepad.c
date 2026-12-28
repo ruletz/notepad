@@ -1116,6 +1116,15 @@ static int g_findCursor = 0;
 static int g_replaceCursor = 0;
 static int g_findAnchor = 0;
 static int g_replaceAnchor = 0;
+#define FIELD_UNDO_CAP 32
+typedef struct FieldSnap {
+    wchar_t text[256];
+    int len, cur, anc;
+} FieldSnap;
+static FieldSnap g_fldUndo[2][FIELD_UNDO_CAP];
+static FieldSnap g_fldRedo[2][FIELD_UNDO_CAP];
+static int g_fldUndoCount[2] = {0, 0};
+static int g_fldRedoCount[2] = {0, 0};
 static int g_fieldDragging = 0;
 static int g_fieldDragWhich = 0;
 static int g_skipFindCtrlChar = 0;
@@ -3859,6 +3868,51 @@ static void fld_clamp(int w) {
     if (*cur < 0) *cur = 0; if (*cur > *len) *cur = *len;
     if (*anc < 0) *anc = 0; if (*anc > *len) *anc = *len;
 }
+static void fld_snap(int w, FieldSnap* s) {
+    int len = *fld_len(w);
+    memcpy(s->text, fld_str(w), (size_t)(len + 1) * sizeof(wchar_t));
+    s->len = len; s->cur = *fld_cur(w); s->anc = *fld_anc(w);
+}
+static void fld_restore(int w, const FieldSnap* s) {
+    memcpy(fld_str(w), s->text, (size_t)(s->len + 1) * sizeof(wchar_t));
+    *fld_len(w) = s->len; *fld_cur(w) = s->cur; *fld_anc(w) = s->anc;
+}
+static void fld_push_undo(int w) {
+    int c = g_fldUndoCount[w];
+    if (c >= FIELD_UNDO_CAP) {
+        for (int i = 1; i < FIELD_UNDO_CAP; i++) g_fldUndo[w][i - 1] = g_fldUndo[w][i];
+        c = FIELD_UNDO_CAP - 1;
+    }
+    fld_snap(w, &g_fldUndo[w][c]);
+    g_fldUndoCount[w] = c + 1;
+    g_fldRedoCount[w] = 0;
+}
+static void fld_undo(int w) {
+    if (g_fldUndoCount[w] <= 0) return;
+    int rc = g_fldRedoCount[w];
+    if (rc >= FIELD_UNDO_CAP) {
+        for (int i = 1; i < FIELD_UNDO_CAP; i++) g_fldRedo[w][i - 1] = g_fldRedo[w][i];
+        rc = FIELD_UNDO_CAP - 1;
+    }
+    fld_snap(w, &g_fldRedo[w][rc]);
+    g_fldRedoCount[w] = rc + 1;
+    FieldSnap s = g_fldUndo[w][--g_fldUndoCount[w]];
+    fld_restore(w, &s);
+    fld_clamp(w);
+}
+static void fld_redo(int w) {
+    if (g_fldRedoCount[w] <= 0) return;
+    int uc = g_fldUndoCount[w];
+    if (uc >= FIELD_UNDO_CAP) {
+        for (int i = 1; i < FIELD_UNDO_CAP; i++) g_fldUndo[w][i - 1] = g_fldUndo[w][i];
+        uc = FIELD_UNDO_CAP - 1;
+    }
+    fld_snap(w, &g_fldUndo[w][uc]);
+    g_fldUndoCount[w] = uc + 1;
+    FieldSnap s = g_fldRedo[w][--g_fldRedoCount[w]];
+    fld_restore(w, &s);
+    fld_clamp(w);
+}
 static void fld_delete_sel(int w) {
     fld_clamp(w);
     wchar_t* field = fld_str(w); int* len = fld_len(w); int* cur = fld_cur(w); int* anc = fld_anc(w);
@@ -3919,6 +3973,7 @@ static void paste_find_field(void) {
         const wchar_t* ws = (const wchar_t*)GlobalLock(h);
         if (ws) {
             int w = g_findFocus;
+            fld_push_undo(w);
             fld_delete_sel(w);
             wchar_t* field = fld_str(w);
             int* len = fld_len(w);
@@ -4979,8 +5034,10 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             int* anc = fld_anc(w);
             if (wc == 8) {
                 if (*cur != *anc) {
+                    fld_push_undo(w);
                     fld_delete_sel(w);
                 } else if (*cur > 0) {
+                    fld_push_undo(w);
                     int ctrl = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
                     int p = *cur;
                     if (ctrl) {
@@ -4996,6 +5053,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     }
                 }
             } else if (wc >= 32 && wc != 127) {
+                if (*cur != *anc || *len < 255) fld_push_undo(w);
                 if (*cur != *anc) fld_delete_sel(w);
                 if (*len < 255) {
                     memmove_(&field[*cur + 1], &field[*cur], (size_t)(*len - *cur + 1) * sizeof(wchar_t));
@@ -5045,7 +5103,12 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 if (ctrl && wp == 'V') { paste_find_field(); return 0; }
                 if (ctrl && wp == 'A') { *fld_anc(w) = 0; *fld_cur(w) = *fld_len(w); redraw(); return 0; }
                 if (ctrl && wp == 'C') { fld_copy_sel(w); return 0; }
-                if (ctrl && wp == 'X') { fld_copy_sel(w); fld_delete_sel(w); redraw(); return 0; }
+                if (ctrl && wp == 'X') {
+                    if (*fld_anc(w) != *fld_cur(w)) fld_push_undo(w);
+                    fld_copy_sel(w); fld_delete_sel(w); redraw(); return 0;
+                }
+                if (ctrl && wp == 'Z') { if (shift) fld_redo(w); else fld_undo(w); redraw(); return 0; }
+                if (ctrl && wp == 'Y') { fld_redo(w); redraw(); return 0; }
                 wchar_t* field = fld_str(w);
                 int* len = fld_len(w);
                 int* cur = fld_cur(w);
@@ -5078,8 +5141,10 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 if (wp == VK_END) { *cur = *len; if (!shift) *anc = *cur; redraw(); return 0; }
                 if (wp == VK_DELETE) {
                     if (*cur != *anc) {
+                        fld_push_undo(w);
                         fld_delete_sel(w);
                     } else if (*cur < *len) {
+                        fld_push_undo(w);
                         int p = *cur + 1;
                         if (ctrl) {
                             p = *cur;
