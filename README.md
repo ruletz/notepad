@@ -63,8 +63,8 @@ Smallest/fastest standalone Win32 Notepad replacement.
   accent button, `Não guardar`, `Cancelar`; AA corners, mouse hover/click, Tab/arrows focus,
   Enter/Space activate and Esc cancel).
 - **Parity + icon:** embedded Notepad icon resource (window/taskbar/title strip), custom
-  798x784 extended dark frame, rounded active tab, scroll arrows, add-tab, caption buttons
-  with resizing/snap support (small rounded DWM corners + border), darker chrome
+  798x784 extended dark frame, rounded active tab, scroll arrows, AA plus add-tab, spaced close X,
+  caption buttons with resizing/snap support (small rounded DWM corners + border), darker chrome
   (`#202020` title strip, `#272727` menu/editor/status), Portuguese menu/toolbar
   (Ficheiro/Editar/Ver/H1/list/B/I/...), calibrated editor padding/line metrics and status bar
   separators/items (`Texto simples`, `carateres`) at 125% DPI.

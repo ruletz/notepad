@@ -3270,10 +3270,13 @@ static void render_frame(void) {
         if (active && t->dirty) {
             aa_circle(cx + S10(600), S10(258), 3, PX(0x9F, 0x9F, 0x9F));
         } else if (active) {
-            int xcx = cx + tabW - S(18);
+            int xcx = cx + tabW - S(12);
             int xcy = S10(258);
-            aa_line(xcx - S(4), xcy - S(4), xcx + S(4), xcy + S(4), 2, cInactive);
-            aa_line(xcx + S(4), xcy - S(4), xcx - S(4), xcy + S(4), 2, cInactive);
+            int xh = S(3);
+            int xth = R(2);
+            if (xth < 2) xth = 2;
+            aa_line(xcx - xh, xcy - xh, xcx + xh, xcy + xh, xth, cInactive);
+            aa_line(xcx + xh, xcy - xh, xcx - xh, xcy + xh, xth, cInactive);
         }
     }
     if (overflow) {
@@ -3285,8 +3288,12 @@ static void render_frame(void) {
     }
     /* add tab plus */
     int plusCx = ox + S10(4304);
-    fill_rect(plusCx - R(6), R(33), R(13), R(2), cText);
-    fill_rect(plusCx - R(1), R(28), R(2), R(12), cText);
+    int plusCy = R(34);
+    int plusArm = R(7);
+    int plusTh = S(2);
+    if (plusTh < 2) plusTh = 2;
+    aa_line(plusCx - plusArm, plusCy, plusCx + plusArm, plusCy, plusTh, cSoft);
+    aa_line(plusCx, plusCy - plusArm, plusCx, plusCy + plusArm, plusTh, cSoft);
 
     /* title icon */
     if (gfx.icon20)
