@@ -3820,6 +3820,10 @@ static void close_find(void) {
     compute_layout();
     redraw();
 }
+static int wc_is_word(wchar_t c) {
+    return c == L'_' || (c >= L'0' && c <= L'9') || (c >= L'A' && c <= L'Z') ||
+           (c >= L'a' && c <= L'z') || c >= 128;
+}
 static wchar_t* fld_str(int w) { return w == 0 ? g_findText : g_replaceText; }
 static int* fld_len(int w) { return w == 0 ? &g_findLen : &g_replaceLen; }
 static int* fld_cur(int w) { return w == 0 ? &g_findCursor : &g_replaceCursor; }
@@ -4830,6 +4834,33 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_LBUTTONDBLCLK: {
         int mx = (short)(lp & 0xFFFF);
         int my = (short)((lp >> 16) & 0xFFFF);
+        if (g_findMode) {
+            FindLayout fl;
+            find_layout(&fl);
+            int w = -1;
+            if (find_hit_rect(fl.in1, mx, my)) w = 0;
+            else if (g_findMode == 2 && find_hit_rect(fl.in2, mx, my)) w = 1;
+            if (w >= 0) {
+                g_findFocus = w;
+                set_field_cursor_from_x(w, mx);
+                fld_clamp(w);
+                wchar_t* field = fld_str(w);
+                int len = *fld_len(w);
+                int cur = *fld_cur(w);
+                int a = cur, c = cur;
+                if (c < len && wc_is_word(field[c])) {
+                    while (a > 0 && wc_is_word(field[a - 1])) a--;
+                    while (c < len && wc_is_word(field[c])) c++;
+                } else if (a > 0 && wc_is_word(field[a - 1])) {
+                    while (a > 0 && wc_is_word(field[a - 1])) a--;
+                    while (c < len && wc_is_word(field[c])) c++;
+                }
+                *fld_anc(w) = a;
+                *fld_cur(w) = c;
+                redraw();
+                return 0;
+            }
+        }
         if (my >= 0 && my <= g_titleH && !g_dlgActive) {
             int close = 0;
             if (hit_tab(mx, my, &close) < 0 && my >= S10(96) && my <= S10(392)) new_tab();

@@ -30,7 +30,7 @@ Smallest/fastest standalone Win32 Notepad replacement.
   dirty title, Find/Replace bar (`Ctrl+F` prefilled from selection, `Ctrl+H`, `F3`, `Shift+F3`
   (continue navigating even after closing the bar),
   `Shift+Enter` previous, match-case toggle, Latin-1/Portuguese accent case folding, in-field
-  Ctrl+Backspace/Ctrl+V/Ctrl+A/Ctrl+C/Ctrl+X, selection with mouse drag/Shift+arrows/Home/End and
+  Ctrl+Backspace/Ctrl+V/Ctrl+A/Ctrl+C/Ctrl+X, selection with mouse drag/double-click word/Shift+arrows/Home/End and
   Left/Right/Home/End/Delete/Ctrl+word cursor editing, Portuguese labels/placeholders; clicking
   the editor switches typing focus back to the document, clicking a field refocuses it and places
   the cursor from click x), `F5` inserts locale time/date (Edit → `Hora/data`),
