@@ -23,8 +23,9 @@ Smallest/fastest standalone Win32 Notepad replacement.
   Shift+wheel horizontal scroll, Ctrl+wheel/Ctrl+± zoom, status bar (Ln/Col/chars/encoding/EOL/zoom)
   with UTF-8-aware character and column counts (cached char total),
   dirty title, Find/Replace bar (`Ctrl+F` prefilled from selection, `Ctrl+H`, `F3`, `Shift+F3`,
-  `Shift+Enter` previous, match-case toggle, Portuguese labels/placeholders; clicking the editor
-  switches typing focus back to the document, clicking a field refocuses it), drag-and-drop files
+  `Shift+Enter` previous, match-case toggle, Latin-1/Portuguese accent case folding, Portuguese
+  labels/placeholders; clicking the editor switches typing focus back to the document, clicking
+  a field refocuses it), `F5` inserts locale time/date (Edit → `Hora/data`), drag-and-drop files
   onto the window,
   and a minimal lazy session file that also restores word wrap, zoom and per-tab formatting state.
 - **Menus:** clickable dark dropdown menus for Ficheiro, Editar, Ver, H1/Títulos, Listas and More,

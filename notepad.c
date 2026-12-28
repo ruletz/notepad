@@ -1800,7 +1800,7 @@ enum { M_NONE = 0, M_FILE, M_EDIT, M_VIEW, M_H1, M_LIST, M_MORE, M_CTX };
 enum {
     A_NONE = 0, A_NEW, A_OPEN, A_SAVE, A_SAVEAS, A_CLOSE, A_EXIT,
     A_UNDO, A_REDO, A_CUT, A_COPY, A_PASTE, A_SELALL,
-    A_FIND, A_REPLACE,
+    A_FIND, A_REPLACE, A_TIME,
     A_WORDWRAP,
     A_ZOOM_IN, A_ZOOM_OUT, A_ZOOM_RESET,
     A_H1, A_H2, A_H3, A_H0, A_BULLET, A_NUM
@@ -1828,6 +1828,7 @@ static const MenuItemDef menuEditItems[] = {
     { L"Selecionar tudo", L"Ctrl+A", A_SELALL },
     { L"Localizar...", L"Ctrl+F", A_FIND },
     { L"Substituir...", L"Ctrl+H", A_REPLACE },
+    { L"Hora/data", L"F5", A_TIME },
 };
 static const MenuItemDef menuViewItems[] = {
     { L"Quebra de linha", 0, A_WORDWRAP },
@@ -3132,6 +3133,31 @@ static void insert_utf8(Tab* t, const u8* s, u32 n, int coalesce) {
     ensure_caret_visible_and_redraw();
 }
 
+static void insert_datetime(Tab* t) {
+    SYSTEMTIME st;
+    GetLocalTime(&st);
+    wchar_t tbuf[64], dbuf[64];
+    tbuf[0] = 0; dbuf[0] = 0;
+    int tn = GetTimeFormatEx(LOCALE_NAME_USER_DEFAULT, TIME_NOSECONDS, &st, 0, tbuf, 64);
+    int dn = GetDateFormatEx(LOCALE_NAME_USER_DEFAULT, DATE_SHORTDATE, &st, 0, dbuf, 64, 0);
+    wchar_t out[160];
+    int n = 0;
+    if (tn > 0) {
+        for (int i = 0; i < tn && n < 150; i++) out[n++] = tbuf[i];
+    }
+    if (tn > 0 && dn > 0 && n < 150) out[n++] = L' ';
+    if (dn > 0) {
+        for (int i = 0; i < dn && n < 150; i++) out[n++] = dbuf[i];
+    }
+    if (n <= 0) return;
+    int bytes = WideCharToMultiByte(CP_UTF8, 0, out, n, 0, 0, 0, 0);
+    if (bytes <= 0) return;
+    u8* u = (u8*)xalloc((size_t)bytes);
+    WideCharToMultiByte(CP_UTF8, 0, out, n, (char*)u, bytes, 0, 0);
+    insert_utf8(t, u, (u32)bytes, 0);
+    xfree(u);
+}
+
 static void insert_wchar(Tab* t, wchar_t wc) {
     u8 buf[4]; u32 n = 0;
     if (wc == L'\r') {
@@ -3402,6 +3428,14 @@ static int bytes_match(const u8* a, const u8* b, u32 n, int matchCase) {
     for (u32 i = 0; i < n; i++) {
         u8 x = a[i], y = b[i];
         if (!matchCase) {
+            if (x == 0xC3 && y == 0xC3 && i + 1 < n) {
+                u8 x2 = a[i + 1], y2 = b[i + 1];
+                if (x2 >= 0x80 && x2 <= 0x9E && x2 != 0x97) x2 += 0x20;
+                if (y2 >= 0x80 && y2 <= 0x9E && y2 != 0x97) y2 += 0x20;
+                if (x2 != y2) return 0;
+                i++;
+                continue;
+            }
             if (x >= 'A' && x <= 'Z') x += 32;
             if (y >= 'A' && y <= 'Z') y += 32;
         }
@@ -3794,6 +3828,7 @@ static void menu_execute(int act) {
     case A_SELALL: t->anchor = 0; t->caret = t->pt.total; ensure_caret_visible_and_redraw(); break;
     case A_FIND: open_find(1); break;
     case A_REPLACE: open_find(2); break;
+    case A_TIME: insert_datetime(t); break;
     case A_WORDWRAP: g_wordWrap = !g_wordWrap; t->topWrapRow = 0; t->hOffsetCol = 0; scroll_to_caret(t); redraw(); break;
     case A_ZOOM_IN: set_zoom(g_zoom + 10); break;
     case A_ZOOM_OUT: set_zoom(g_zoom - 10); break;
@@ -4398,6 +4433,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         }
         switch (wp) {
         case VK_F3: find_step(shift ? -1 : 1); return 0;
+        case VK_F5: insert_datetime(t); return 0;
         case VK_LEFT: move_left_right(t, -1, shift); return 0;
         case VK_RIGHT: move_left_right(t, 1, shift); return 0;
         case VK_UP: move_line(t, -1, shift); return 0;
