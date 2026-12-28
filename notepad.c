@@ -2005,11 +2005,28 @@ static void save_session(void) {
     wr_u32(data + pos, (u32)g_zoom); pos += 4;
     wr_u32(data + pos, IsZoomed(g_hwnd) ? 1u : 0u); pos += 4;
     wr_u32(data + pos, g_showStatus ? 1u : 0u); pos += 4;
-    HANDLE h = CreateFileW(spath, GENERIC_WRITE, 0, 0, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, 0);
+    wchar_t tpath[MAX_PATH + 80];
+    wcopy(tpath, spath, MAX_PATH + 80);
+    u32 tl = wlen(tpath);
+    const wchar_t* tmpExt = L".tmp";
+    for (const wchar_t* q = tmpExt; *q && tl + 1 < MAX_PATH + 80; q++) tpath[tl++] = *q;
+    tpath[tl] = 0;
+    HANDLE h = CreateFileW(tpath, GENERIC_WRITE, 0, 0, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, 0);
     if (h != INVALID_HANDLE_VALUE) {
         DWORD w = 0;
         WriteFile(h, data, pos, &w, 0);
         CloseHandle(h);
+        if (!MoveFileExW(tpath, spath, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+            CopyFileW(tpath, spath, FALSE);
+            DeleteFileW(tpath);
+        }
+    } else {
+        h = CreateFileW(spath, GENERIC_WRITE, 0, 0, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, 0);
+        if (h != INVALID_HANDLE_VALUE) {
+            DWORD w = 0;
+            WriteFile(h, data, pos, &w, 0);
+            CloseHandle(h);
+        }
     }
     xfree(data);
 }

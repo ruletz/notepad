@@ -36,9 +36,9 @@ Smallest/fastest standalone Win32 Notepad replacement.
   the editor switches typing focus back to the document, clicking a field refocuses it and places
   the cursor from click x), `F5` inserts locale time/date (Edit → `Hora/data`),
   drag-and-drop files onto the window,
-  and a minimal lazy session file (debounced auto-save after edits/tab changes/window resize, normal
-  window rect + maximized state) that also restores word wrap, zoom, active tab, caret and per-tab
-  formatting state.
+  and a minimal lazy session file (debounced auto-save after edits/tab changes/window resize via
+  atomic temp write, normal window rect + maximized state) that also restores word wrap, zoom,
+  active tab, caret and per-tab formatting state.
 - **Menus:** clickable dark dropdown menus for Ficheiro, Editar, Ver, H1/Títulos, Listas and More,
   with standard Windows shortcuts, hover highlight and Escape/outside-click dismissal;
   Ver includes checked toggles for `Quebra de linha` and `Barra de estado` (persisted in session).
