@@ -2021,7 +2021,7 @@ static void schedule_session_save(void) {
 /* ---------------- menus ---------------- */
 enum { M_NONE = 0, M_FILE, M_EDIT, M_VIEW, M_H1, M_LIST, M_MORE, M_CTX, M_TABCTX };
 enum {
-    A_NONE = 0, A_NEW, A_OPEN, A_SAVE, A_SAVEAS, A_PRINT, A_CLOSE, A_CLOSE_OTHERS, A_EXIT,
+    A_NONE = 0, A_NEW, A_OPEN, A_SAVE, A_SAVEAS, A_PRINT, A_CLOSE, A_CLOSE_OTHERS, A_CLOSE_ALL, A_EXIT,
     A_UNDO, A_REDO, A_CUT, A_COPY, A_PASTE, A_SELALL,
     A_FIND, A_REPLACE, A_TIME,
     A_WORDWRAP, A_STATUSBAR,
@@ -2088,6 +2088,7 @@ static const MenuItemDef menuCtxItems[] = {
 static const MenuItemDef menuTabCtxItems[] = {
     { L"Fechar", 0, A_CLOSE },
     { L"Fechar outros", 0, A_CLOSE_OTHERS },
+    { L"Fechar todos", 0, A_CLOSE_ALL },
 };
 
 static const MenuItemDef* menu_items(int id, int* count) {
@@ -4265,6 +4266,17 @@ static void menu_execute(int act) {
             int before = g_tabCount;
             close_tab(idx);
             if (g_tabCount == before) break;
+        }
+        break;
+    case A_CLOSE_ALL:
+        while (g_tabCount > 1) {
+            int before = g_tabCount;
+            close_tab(g_tabCount - 1);
+            if (g_tabCount == before) break;
+        }
+        if (g_tabCount == 1) {
+            Tab* bt = &g_tabs[0];
+            if (bt->path[0] || bt->dirty || bt->pt.total) close_tab(0);
         }
         break;
     case A_EXIT: PostMessageW(g_hwnd, WM_CLOSE, 0, 0); break;
